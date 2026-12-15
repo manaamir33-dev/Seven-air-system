@@ -1,5 +1,5 @@
 // Keeps the app opening fast and offline. Pages come from the network first; files with fixed names from the cache.
-const V = 'seven-mxp1zn2n';
+const V = 'seven-mxp61ux9';
 self.addEventListener('install', (e) => { self.skipWaiting(); });
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {
