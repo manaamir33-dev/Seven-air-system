@@ -735,6 +735,21 @@ create table announcements (
 );
 alter table customers add column priority text not null default 'normal' check (priority in ('hot', 'warm', 'normal'));
 
+-- ───────────── removing a lateness or a deduction (Mohamed asks, Mana decides; logic in 29_admin.sql) ─────────────
+alter table sales_adjustments add column cancelled boolean not null default false, add column cancelled_by uuid references app_users(id), add column cancel_reason text;
+create table remove_requests (
+  id bigint generated always as identity primary key,
+  kind text not null check (kind in ('late', 'deduction')),
+  ref_id bigint not null,
+  sales_id uuid not null references app_users(id),
+  reason text not null,
+  by_user uuid not null references app_users(id),
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  decided_by uuid references app_users(id),
+  decided_at timestamptz,
+  at timestamptz not null default now()
+);
+
 
 -- ===== 20_logic.sql =====
 -- Seven Air operating system: every rule lives here, on the server.
@@ -2742,7 +2757,7 @@ begin
   achieved := achieved + op_ach; deals := deals + op_deals;
   select coalesce((select base_salary from sales_profiles where user_id = p_user), 0) into base;
   select coalesce(sum(amount) filter (where kind = 'bonus'), 0), coalesce(sum(amount) filter (where kind = 'deduction'), 0) into bonus, ded
-    from sales_adjustments where user_id = p_user and month = m;
+    from sales_adjustments where user_id = p_user and month = m and not cancelled;
   select coalesce(sum(expense_effective(e)), 0) + op_paid into paid from expenses e where e.source = 'salary' and e.link_user = p_user and month_of(e.spent_on) = m;
   -- the commission opens only past half the month's target, then it is on everything collected that month
   unlocked := target > 0 and achieved > target * (r->>'unlock_share')::numeric;
@@ -2808,7 +2823,8 @@ create or replace function late_list(p_user uuid, p_month date) returns jsonb la
   select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'day', c.day, 'minutes', c.minutes, 'level', c.level, 'nth', c.nth, 'text', late_text(c),
       'warning', c.warning, 'day_fraction', c.day_fraction, 'commission_pct', c.commission_pct, 'investigation', c.investigation,
       'meeting', case when c.meeting_at is not null then jsonb_build_object('notes', c.meeting_notes, 'by', (select name from app_users where id = c.meeting_by), 'at', c.meeting_at) end,
-      'waived', c.waived, 'waive_reason', c.waive_reason) order by c.day desc), '[]')
+      'waived', c.waived, 'waive_reason', c.waive_reason,
+      'pending', exists (select 1 from remove_requests r where r.kind = 'late' and r.ref_id = c.id and r.status = 'pending')) order by c.day desc), '[]')
   from late_cases c where c.user_id = p_user and month_of(c.day) = month_of(p_month)
 $$;
 
@@ -2941,7 +2957,8 @@ declare u app_users := must('see_money'); m date := month_of(coalesce(p_month, c
 begin
   return jsonb_build_object('id', p_user, 'name', (select name from app_users where id = p_user), 'month', m, 'can_edit', can(u, 'sales_manager'),
     'stats', sales_month_stats(p_user, m), 'daily', daily_rows(p_user, m, e), 'attendance', att_rows(p_user, m, e), 'late_cases', late_list(p_user, m), 'is_owner', can(u, 'owner'),
-    'adjustments', (select coalesce(jsonb_agg(jsonb_build_object('kind', a.kind, 'amount', a.amount, 'note', a.note, 'by', b.name, 'at', a.at) order by a.at desc), '[]')
+    'adjustments', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'kind', a.kind, 'amount', a.amount, 'note', a.note, 'by', b.name, 'at', a.at, 'cancelled', a.cancelled, 'cancel_reason', a.cancel_reason,
+        'pending', exists (select 1 from remove_requests r where r.kind = 'deduction' and r.ref_id = a.id and r.status = 'pending')) order by a.at desc), '[]')
       from sales_adjustments a join app_users b on b.id = a.by_user where a.user_id = p_user and a.month = m),
     'payments', (select coalesce(jsonb_agg(jsonb_build_object('amount', expense_effective(x), 'account', ac.label, 'by', b.name, 'at', x.at) order by x.at desc), '[]')
       from expenses x join cash_accounts ac on ac.id = x.account_id join app_users b on b.id = x.by_user where x.source = 'salary' and x.link_user = p_user and month_of(x.spent_on) = m),
@@ -3532,7 +3549,8 @@ create or replace function crm_counts(u app_users) returns jsonb language sql st
     'missed_today', case when can(u, 'see_money') then (select count(*) from crm_misses m where not m.void and (m.at at time zone 'Africa/Cairo')::date = cairo_today()) end,
     'decide', case when can(u, 'sales_manager') then (select count(*) from quote_exceptions e where e.status = 'pending'
       and (case when u.role = 'owner' then e.owner_ok else e.manager_ok end) is null) end,
-    'gate', case when u.role = 'sales' then crm_gate(u.id) end)
+    'gate', case when u.role = 'sales' then crm_gate(u.id) end,
+    'removals', case when u.role = 'owner' then (select count(*) from remove_requests where status = 'pending') end)
 $$;
 
 -- The quotes made before this started get a card each, but nobody is held late for them.
@@ -3609,6 +3627,137 @@ do $$ declare t text; begin
 end $$;
 
 
+-- ===== 29_admin.sql =====
+-- ───────────── removing a lateness or a deduction ─────────────
+-- Mohamed asks with a reason; Mana gets a notification and decides. When Mana does it himself it takes effect at once.
+create or replace function remove_target(p_kind text, p_id bigint) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare l late_cases; a sales_adjustments;
+begin
+  if p_kind = 'late' then
+    select * into l from late_cases where id = p_id;
+    if l.id is null then return null; end if;
+    return jsonb_build_object('sales_id', l.user_id, 'done', l.waived, 'what', 'تأخير ' || to_char(l.day, 'DD/MM') || ' (' || l.minutes || ' دقيقة)');
+  elsif p_kind = 'deduction' then
+    select * into a from sales_adjustments where id = p_id and kind = 'deduction';
+    if a.id is null then return null; end if;
+    return jsonb_build_object('sales_id', a.user_id, 'done', a.cancelled, 'what', 'خصم ' || money_txt(a.amount) || ' جنيه — ' || coalesce(a.note, ''));
+  end if;
+  return null;
+end $$;
+
+create or replace function remove_apply(r remove_requests, p_by uuid) returns void language plpgsql security definer set search_path = public as $$
+declare tg jsonb := remove_target(r.kind, r.ref_id);
+begin
+  if r.kind = 'late' then
+    update late_cases set waived = true, waived_by = p_by, waive_reason = r.reason where id = r.ref_id and not waived;
+  else
+    update sales_adjustments set cancelled = true, cancelled_by = p_by, cancel_reason = r.reason where id = r.ref_id and not cancelled;
+  end if;
+  perform notify(array[r.sales_id], 'salary', 'اتشال ' || (tg->>'what'), r.reason, 'sales', null);
+end $$;
+
+create or replace function remove_request(p_kind text, p_id bigint, p_reason text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager'); tg jsonb := remove_target(p_kind, p_id); r remove_requests; nm text;
+begin
+  if tg is null then raise exception 'not_found'; end if;
+  if (tg->>'done')::boolean then raise exception 'bad_state'; end if;
+  if length(trim(coalesce(p_reason, ''))) < 2 then raise exception 'reason_required'; end if;
+  select * into r from remove_requests where kind = p_kind and ref_id = p_id and status = 'pending';
+  if found then
+    if u.role <> 'owner' then return jsonb_build_object('id', r.id, 'status', 'pending', 'again', true); end if;
+    update remove_requests set status = 'approved', decided_by = u.id, decided_at = now() where id = r.id returning * into r;
+  else
+    insert into remove_requests (kind, ref_id, sales_id, reason, by_user, status, decided_by, decided_at)
+    values (p_kind, p_id, (tg->>'sales_id')::uuid, trim(p_reason), u.id, case when u.role = 'owner' then 'approved' else 'pending' end,
+      case when u.role = 'owner' then u.id end, case when u.role = 'owner' then now() end) returning * into r;
+  end if;
+  if r.status = 'approved' then perform remove_apply(r, u.id); return jsonb_build_object('id', r.id, 'status', 'approved'); end if;
+  select name into nm from app_users where id = r.sales_id;
+  perform notify(key_ids(array['owner']), 'remove', u.name || ' طالب يشيل ' || (tg->>'what') || ' لـ ' || nm, r.reason, 'remove', r.id);
+  return jsonb_build_object('id', r.id, 'status', 'pending');
+end $$;
+
+create or replace function remove_decide(p_id bigint, p_ok boolean) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); r remove_requests; tg jsonb;
+begin
+  update remove_requests set status = case when p_ok then 'approved' else 'rejected' end, decided_by = u.id, decided_at = now()
+    where id = p_id and status = 'pending' returning * into r;
+  if not found then raise exception 'bad_state'; end if;
+  tg := remove_target(r.kind, r.ref_id);
+  if p_ok then perform remove_apply(r, u.id); end if;
+  perform notify(array[r.by_user], 'remove', case when p_ok then 'مانا وافق: اتشال ' else 'مانا رفض شيل ' end || (tg->>'what'), r.reason, 'remove', r.id);
+  return jsonb_build_object('status', r.status);
+end $$;
+
+create or replace function remove_requests_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money');
+begin
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'kind', r.kind, 'what', remove_target(r.kind, r.ref_id)->>'what', 'sales', s.name, 'sales_id', r.sales_id,
+      'reason', r.reason, 'by', b.name, 'at', r.at) order by r.at), '[]')
+    from remove_requests r join app_users s on s.id = r.sales_id join app_users b on b.id = r.by_user where r.status = 'pending');
+end $$;
+
+-- ───────────── Mana deletes something for good, for everyone ─────────────
+-- The no-delete guard steps aside only inside owner_delete; the history log still records what was removed.
+create or replace function no_delete() returns trigger language plpgsql as $$
+begin
+  if current_setting('seven.owner_delete', true) = 'on' then return old; end if;
+  raise exception 'delete_not_allowed';
+end $$;
+
+create or replace function owner_delete(p_kind text, p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); who uuid; tickets bigint[];
+begin
+  perform set_config('seven.owner_delete', 'on', true);
+  if p_kind = 'installation' then
+    if not exists (select 1 from installations where id = p_id) then raise exception 'not_found'; end if;
+    if exists (select 1 from collections where installation_id = p_id) or exists (select 1 from cash_movements where ref_type = 'installation' and ref_id = p_id)
+      or exists (select 1 from loyalty_entries where installation_id = p_id) then raise exception 'has_money'; end if;
+    select coalesce(array_agg(id), '{}') into tickets from service_tickets where installation_id = p_id;
+    delete from notifications where (ref_type = 'installation' and ref_id = p_id) or (ref_type = 'ticket' and ref_id = any(tickets));
+    delete from ticket_notes where ticket_id = any(tickets);
+    delete from service_tickets where installation_id = p_id;
+    delete from warranties where installation_id = p_id;
+    delete from discounts where installation_id = p_id;
+    delete from installation_events where installation_id = p_id;
+    delete from installation_comments where installation_id = p_id;
+    delete from installation_items where installation_id = p_id;
+    delete from stock_moves where ref_type = 'installation' and ref_id = p_id;
+    update quotes set installation_id = null where installation_id = p_id;
+    delete from installations where id = p_id;
+  elsif p_kind = 'quote' then
+    select sales_id into who from quotes where id = p_id;
+    if who is null then raise exception 'not_found'; end if;
+    delete from crm_misses where quote_id = p_id;
+    delete from quotes where id = p_id;
+    perform crm_block_check(who);
+  elsif p_kind = 'customer' then
+    select sales_id into who from customers where id = p_id;
+    if who is null then raise exception 'not_found'; end if;
+    delete from notifications where ref_type = 'customer' and ref_id = p_id;
+    delete from crm_misses where customer_id = p_id;
+    delete from calls where customer_id = p_id;
+    delete from quotes where customer_id = p_id;
+    delete from customers where id = p_id;
+    perform crm_block_check(who);
+  elsif p_kind = 'announcement' then
+    if not exists (select 1 from announcements where id = p_id) then raise exception 'not_found'; end if;
+    delete from notifications where ref_type = 'announce' and ref_id = p_id;
+    delete from announcements where id = p_id;
+  elsif p_kind = 'notification' then
+    delete from notifications where id = p_id and user_id = u.id;
+  else raise exception 'bad_state'; end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+do $$ declare t text; begin
+  foreach t in array array['remove_requests'] loop
+    execute format('create trigger audit_%1$s after insert or update or delete on %1$I for each row execute function audit_trigger()', t);
+    execute format('create trigger keep_%1$s before delete on %1$I for each row execute function no_delete()', t);
+  end loop;
+end $$;
+
+
 -- ===== 40_first_setup.sql =====
 -- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
 -- Before running: put the email Mana will sign up with in place of OWNER_EMAIL. The first sign-up with
@@ -3672,7 +3821,8 @@ do $$ declare f text; begin
     'tech_week(date)', 'tech_save(bigint, jsonb)', 'tech_day_set(bigint, date, text, numeric, numeric, text)', 'tech_money_add(bigint, text, date, numeric, bigint)',
     'reminders_run()', 'collections_recent(date, date)', 'quote_log(jsonb)', 'quotes_list(text)', 'crm_home(uuid)', 'crm_customers(text, text, uuid)', 'crm_customer(bigint)', 'crm_call_log(jsonb)', 'crm_report(date, date)',
     'crm_calls(uuid, date, date)', 'crm_quote_gate()', 'quote_exception_request(text)', 'quote_exception_decide(bigint, boolean)', 'crm_set_priority(bigint, text)',
-    'push_subscribe(text, text, text, text)', 'push_unsubscribe(text)', 'notify_send(jsonb, text, text)', 'announcements_list()', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)'] loop
+    'push_subscribe(text, text, text, text)', 'push_unsubscribe(text)', 'notify_send(jsonb, text, text)', 'announcements_list()', 'remove_request(text, bigint, text)', 'remove_decide(bigint, boolean)',
+    'remove_requests_list()', 'owner_delete(text, bigint)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)'] loop

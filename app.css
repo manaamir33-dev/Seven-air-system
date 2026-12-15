@@ -488,3 +488,14 @@ button.kv { color: inherit; text-align: start; }
 .prio.warm { background: rgba(233, 178, 92, .16); color: #F2C985; }
 .wa2 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin: 0 0 14px; }
 .wa2 .ibtn { margin: 0; }
+
+/* ───────────── delete for good, removals ───────────── */
+.trash { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: var(--text3); background: transparent; }
+.trash:active { background: rgba(238, 93, 103, .14); color: #FF9AA1; }
+.btn.danger { color: #FF9AA1; }
+.btn.danger-fill { background: var(--red); color: #fff; }
+.frow { display: flex; gap: 6px; align-items: center; }
+.frow .row { flex: 1; min-width: 0; }
+.kv.gone .k, .kv.gone .v { opacity: .55; }
+.kv.gone .v { text-decoration: line-through; }
+.linkbtn { color: var(--blue); font-size: 12.5px; padding: 4px 0 0; text-decoration: underline; text-underline-offset: 3px; }
