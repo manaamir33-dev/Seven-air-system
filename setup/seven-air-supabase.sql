@@ -713,6 +713,28 @@ create table quote_exceptions (
 );
 
 
+-- ───────────── phone notifications and Mana's messages (the logic is in 28_push.sql) ─────────────
+create table push_subscriptions (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references app_users(id),
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  device text,
+  created_at timestamptz not null default now(),
+  last_ok timestamptz
+);
+create index on push_subscriptions (user_id);
+create table announcements (
+  id bigint generated always as identity primary key,
+  by_user uuid not null references app_users(id),
+  title text not null,
+  body text not null,
+  recipients uuid[] not null,
+  at timestamptz not null default now()
+);
+alter table customers add column priority text not null default 'normal' check (priority in ('hot', 'warm', 'normal'));
+
 
 -- ===== 20_logic.sql =====
 -- Seven Air operating system: every rule lives here, on the server.
@@ -3395,7 +3417,7 @@ begin
   values (c.id, u.id, st, secs, coalesce((p->>'guess')::boolean, false), oc, res, v_note, k, due, v_late, nx, nk) returning id into cid;
   update quotes set called_at = st where customer_id = c.id and called_at is null and created_at <= st + interval '1 minute';
   update customers set status = v_status, next_at = nx, next_kind = nk, next_reminded = false, next_flagged = false, no_answer = na, thinking = th,
-    close_note = cn, last_call_at = st where id = c.id;
+    close_note = cn, last_call_at = st, priority = case when p->>'priority' in ('hot', 'warm', 'normal') then p->>'priority' else priority end where id = c.id;
   -- the check ran while he was already on the phone: that miss doesn't count
   update crm_misses set void = true where customer_id = c.id and not void and at > st;
   get diagnostics voided = row_count;
@@ -3409,7 +3431,7 @@ end $$;
 
 -- ───────────── what the salesperson (or the managers) see ─────────────
 create or replace function crm_row(c customers) returns jsonb language sql stable security definer set search_path = public as $$
-  select jsonb_build_object('id', c.id, 'name', c.name, 'phone', c.phone, 'status', c.status, 'next_at', c.next_at, 'next_kind', c.next_kind,
+  select jsonb_build_object('id', c.id, 'name', c.name, 'phone', c.phone, 'status', c.status, 'priority', c.priority, 'next_at', c.next_at, 'next_kind', c.next_kind,
     'no_answer', c.no_answer, 'thinking', c.thinking, 'last_call_at', c.last_call_at, 'close_note', c.close_note,
     'sales', (select name from app_users where id = c.sales_id), 'sales_id', c.sales_id,
     'overdue', c.next_at is not null and c.next_at <= now(), 'missed', c.next_flagged,
@@ -3442,8 +3464,8 @@ declare u app_users := must('sell'); who uuid := p_user; s text := lower(coalesc
 begin
   if who is null and not can(u, 'see_money') then who := u.id; end if;
   if who is distinct from u.id then perform must('see_money'); end if;
-  return (select coalesce(jsonb_agg(crm_row(c) order by c.created_at desc), '[]') from (select * from customers c where (who is null or c.sales_id = who)
-      and (p_status is null or c.status = p_status)
+  return (select coalesce(jsonb_agg(crm_row(c) order by case c.priority when 'hot' then 0 when 'warm' then 1 else 2 end, c.created_at desc), '[]') from (select * from customers c where (who is null or c.sales_id = who)
+      and (p_status is null or c.status = p_status or c.priority = p_status)
       and (s = '' or lower(coalesce(c.name, '')) like '%' || s || '%' or (sp <> '' and c.phone like '%' || sp || '%'))
       order by c.created_at desc limit 200) c);
 end $$;
@@ -3521,6 +3543,72 @@ on conflict (sales_id, phone) do nothing;
 update quotes q set customer_id = c.id from customers c where q.customer_id is null and c.sales_id = q.sales_id and c.phone = q.customer_phone;
 
 
+-- ===== 28_push.sql =====
+-- ───────────── phone notifications ─────────────
+-- Each phone that turns notifications on leaves its address here. On the real server every new row in
+-- notifications is pushed to the person's phones (96_live_push.sql); here we only keep the addresses.
+create or replace function push_subscribe(p_endpoint text, p_p256dh text, p_auth text, p_device text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := me();
+begin
+  if u.id is null or not u.active then raise exception 'not_allowed'; end if;
+  if coalesce(p_endpoint, '') !~ '^https://' or coalesce(p_p256dh, '') = '' or coalesce(p_auth, '') = '' then raise exception 'bad_state'; end if;
+  insert into push_subscriptions (user_id, endpoint, p256dh, auth, device) values (u.id, p_endpoint, p_p256dh, p_auth, left(p_device, 80))
+  on conflict (endpoint) do update set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, device = excluded.device;
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function push_unsubscribe(p_endpoint text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me();
+begin
+  delete from push_subscriptions where endpoint = p_endpoint and user_id = u.id;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── a message from Mana to anyone in the company ─────────────
+create or replace function notify_send(p_users jsonb, p_title text, p_body text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); who uuid[]; a announcements;
+  pick uuid[] := (select coalesce(array_agg(x::uuid), '{}') from jsonb_array_elements_text(case when jsonb_typeof(p_users) = 'array' then p_users else '[]' end) x);
+begin
+  if length(trim(coalesce(p_body, ''))) < 2 then raise exception 'empty'; end if;
+  select coalesce(array_agg(id), '{}') into who from app_users
+    where active and id <> u.id and (cardinality(pick) = 0 or id = any(pick));
+  if cardinality(who) = 0 then raise exception 'bad_state'; end if;
+  insert into announcements (by_user, title, body, recipients) values (u.id, coalesce(nullif(trim(p_title), ''), 'رسالة من ' || u.name), trim(p_body), who) returning * into a;
+  perform notify(who, 'announce', a.title, a.body, 'announce', a.id);
+  return jsonb_build_object('id', a.id, 'sent', cardinality(who));
+end $$;
+
+create or replace function announcements_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'title', a.title, 'body', a.body, 'at', a.at, 'to', cardinality(a.recipients),
+      'names', (select jsonb_agg(p.name order by p.name) from app_users p where p.id = any(a.recipients)),
+      'read', (select count(*) from notifications n where n.ref_type = 'announce' and n.ref_id = a.id and n.read_at is not null),
+      'unread_names', (select jsonb_agg(p.name order by p.name) from notifications n join app_users p on p.id = n.user_id
+        where n.ref_type = 'announce' and n.ref_id = a.id and n.read_at is null)) order by a.at desc), '[]')
+    from (select * from announcements order by at desc limit 30) a);
+end $$;
+
+-- ───────────── how important a customer is ─────────────
+create or replace function crm_set_priority(p_id bigint, p_priority text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sell'); c customers;
+begin
+  select * into c from customers where id = p_id;
+  if c.id is null or not (c.sales_id = u.id or can(u, 'sales_manager')) then raise exception 'not_found'; end if;
+  if p_priority not in ('hot', 'warm', 'normal') then raise exception 'bad_state'; end if;
+  update customers set priority = p_priority where id = p_id;
+  return jsonb_build_object('ok', true);
+end $$;
+
+do $$ declare t text; begin
+  foreach t in array array['announcements'] loop
+    execute format('create trigger audit_%1$s after insert or update or delete on %1$I for each row execute function audit_trigger()', t);
+    execute format('create trigger keep_%1$s before delete on %1$I for each row execute function no_delete()', t);
+  end loop;
+end $$;
+
+
 -- ===== 40_first_setup.sql =====
 -- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
 -- Before running: put the email Mana will sign up with in place of OWNER_EMAIL. The first sign-up with
@@ -3583,7 +3671,8 @@ do $$ declare f text; begin
     'sales_pay(uuid, date, numeric, bigint)', 'late_meeting(bigint, text)', 'late_waive(bigint, text)', 'income_add(bigint, numeric, text, text, text, date)', 'sales_opening_set(uuid, date, numeric, integer, numeric)', 'company_opening_set(date, numeric, integer, numeric, numeric, text)', 'debt_pay(bigint, numeric, bigint, text, numeric, text)',
     'tech_week(date)', 'tech_save(bigint, jsonb)', 'tech_day_set(bigint, date, text, numeric, numeric, text)', 'tech_money_add(bigint, text, date, numeric, bigint)',
     'reminders_run()', 'collections_recent(date, date)', 'quote_log(jsonb)', 'quotes_list(text)', 'crm_home(uuid)', 'crm_customers(text, text, uuid)', 'crm_customer(bigint)', 'crm_call_log(jsonb)', 'crm_report(date, date)',
-    'crm_calls(uuid, date, date)', 'crm_quote_gate()', 'quote_exception_request(text)', 'quote_exception_decide(bigint, boolean)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)'] loop
+    'crm_calls(uuid, date, date)', 'crm_quote_gate()', 'quote_exception_request(text)', 'quote_exception_decide(bigint, boolean)', 'crm_set_priority(bigint, text)',
+    'push_subscribe(text, text, text, text)', 'push_unsubscribe(text)', 'notify_send(jsonb, text, text)', 'announcements_list()', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)'] loop
@@ -3673,3 +3762,29 @@ revoke execute on function staff_join(text, text) from public, anon, authenticat
 revoke execute on function code_norm(text), code_email(text), code_new(), code_set_login(uuid, text), app_user_off() from public, anon, authenticated;
 revoke execute on function team_add(text, text), team_new_code(uuid) from public, anon;
 grant execute on function team_add(text, text), team_new_code(uuid) to authenticated;
+
+
+-- ===== 96_live_push.sql =====
+-- Real server only: every new notification goes to the person's phones through the «seven-push» function.
+-- After running, put the function's address, a long random token and the VAPID private key (as JWK) in push_config.
+-- Only the database itself and the function (through its own database connection) can read that row.
+create extension if not exists pg_net;
+revoke all on all functions in schema net from public, anon, authenticated;
+
+create table if not exists push_config (id int primary key default 1 check (id = 1), url text not null, token text not null, vapid jsonb not null);
+alter table push_config enable row level security;
+revoke all on push_config from anon, authenticated;
+
+create or replace function push_on_notify() returns trigger language plpgsql security definer set search_path = public as $$
+declare c push_config;
+begin
+  select * into c from push_config where id = 1;
+  if c.url is null or not exists (select 1 from push_subscriptions where user_id = new.user_id) then return new; end if;
+  perform net.http_post(url := c.url, body := jsonb_build_object('id', new.id),
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-push-token', c.token), timeout_milliseconds := 8000);
+  return new;
+exception when others then return new;   -- a phone that can't be reached never blocks the notification itself
+end $$;
+revoke all on function push_on_notify() from public, anon, authenticated;
+drop trigger if exists push_after_notify on notifications;
+create trigger push_after_notify after insert on notifications for each row execute function push_on_notify();
