@@ -1,0 +1,2847 @@
+-- ===== 10_schema.sql =====
+-- Seven Air operating system: tables.
+-- Nobody writes to these tables directly: every change goes through a function in 20_logic.sql that
+-- checks who is asking, records who did it, and keeps the history. Reading also goes through functions,
+-- so each role only ever receives the fields it is allowed to see.
+
+-- People who sign in to the company app: the four partners and the sales team.
+create table app_users (
+  id uuid primary key,                       -- the sign-in account (auth.users.id)
+  name text not null,
+  phone text,
+  role text not null check (role in ('owner', 'partner', 'sales')),
+  partner_key text check (partner_key in ('abdelrahman', 'mohamed', 'ibrahim', 'youssef')),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- Where company money sits: each custody holder's cash, InstaPay, wallet... and the separate reserve.
+create table cash_accounts (
+  id bigint generated always as identity primary key,
+  holder_id uuid references app_users(id),
+  method text not null check (method in ('cash', 'instapay', 'bank', 'wallet', 'other')),
+  label text not null,
+  kind text not null default 'operating' check (kind in ('operating', 'reserve')),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- Every movement of money in or out of an account. A balance is always the sum of its movements.
+create table cash_movements (
+  id bigint generated always as identity primary key,
+  account_id bigint not null references cash_accounts(id),
+  amount numeric(14, 2) not null,             -- positive in, negative out
+  kind text not null check (kind in ('opening', 'collection', 'refund', 'cashback', 'expense', 'transfer_in', 'transfer_out', 'fee', 'correction')),
+  ref_type text, ref_id bigint,
+  note text,
+  by_user uuid references app_users(id),
+  at timestamptz not null default now()
+);
+
+-- Engineers and finishing companies in Seven Partners.
+create table engineers (
+  id bigint generated always as identity primary key,
+  name text not null,
+  phone text not null unique,
+  company text,
+  tier text not null default 'member',        -- manual membership level, independent of the points stages
+  notes text,
+  pin_hash text,                              -- for the partners portal
+  token text unique default replace(gen_random_uuid()::text, '-', ''),
+  active boolean not null default true,
+  joined_at date not null default (now() at time zone 'Africa/Cairo')::date,
+  created_by uuid references app_users(id),
+  created_at timestamptz not null default now()
+);
+
+-- An installation: the job, from the sales upload to the warranty.
+create table installations (
+  id bigint generated always as identity primary key,
+  code text generated always as ('SA-' || lpad(id::text, 5, '0')) stored,
+  scheduled_date date not null,
+  time_text text,                             -- free text, e.g. «الساعة 11 الصبح»
+  sales_id uuid not null references app_users(id),
+  customer_name text not null,
+  customer_phone text not null,
+  address text,
+  location_url text,
+  details text,                               -- devices and extras, as text until the catalog is in
+  devices_count int not null default 1 check (devices_count >= 0),
+  total_price numeric(14, 2) not null check (total_price >= 0),
+  region text not null default 'inside' check (region in ('inside', 'outside')),
+  transport_amount numeric(14, 2) not null default 0 check (transport_amount >= 0), -- part of total_price when outside
+  extras_informed boolean not null default false,
+  quote_sent boolean not null default false,
+  finished_home boolean,                      -- العميل مشطّب؟
+  quote_ref text,
+  sales_notes text,
+  engineer_id bigint references engineers(id),
+  status text not null default 'new' check (status in ('new', 'seen', 'distributed', 'installed', 'postponed', 'cancelled')),
+  team_text text,
+  location_ok_by uuid references app_users(id),   -- exception: detailed address accepted without a map link
+  location_ok_at timestamptz,
+  collected_at timestamptz,                   -- set once, when everything owed is received
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index on installations (scheduled_date);
+create index on installations (customer_phone);
+
+create table installation_events (
+  id bigint generated always as identity primary key,
+  installation_id bigint not null references installations(id),
+  kind text not null,
+  data jsonb not null default '{}',
+  by_user uuid references app_users(id),
+  at timestamptz not null default now()
+);
+
+create table installation_comments (
+  id bigint generated always as identity primary key,
+  installation_id bigint not null references installations(id),
+  body text not null,
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
+);
+
+-- Money received from (or returned to) the customer for an installation.
+create table collections (
+  id bigint generated always as identity primary key,
+  installation_id bigint not null references installations(id),
+  kind text not null check (kind in ('deposit', 'partial', 'final', 'refund')),
+  amount numeric(14, 2) not null check (amount > 0),
+  account_id bigint not null references cash_accounts(id),
+  reference text,
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
+);
+
+-- Extra discounts: the customer pays less than agreed. Approved by the owner or Mohamed.
+create table discounts (
+  id bigint generated always as identity primary key,
+  installation_id bigint not null references installations(id),
+  amount numeric(14, 2) not null check (amount > 0),
+  reason text not null,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  requested_by uuid not null references app_users(id),
+  decided_by uuid references app_users(id),
+  requested_at timestamptz not null default now(),
+  decided_at timestamptz
+);
+
+-- Seven Care: one warranty per installation.
+create table warranties (
+  id bigint generated always as identity primary key,
+  installation_id bigint not null unique references installations(id),
+  phone text not null,                        -- the phone the customer signs in with
+  code_hash text not null,
+  token text not null unique,                 -- the personal link
+  starts_on date not null,
+  ends_on date not null,
+  status text not null default 'active' check (status in ('active', 'suspended')),
+  owner_exception boolean not null default false,   -- activated by the owner before the collection was recorded
+  activated_by uuid not null references app_users(id),
+  activated_at timestamptz not null default now(),
+  suspended_by uuid references app_users(id),
+  suspended_at timestamptz,
+  suspend_reason text
+);
+create index on warranties (phone);
+
+create table care_attempts (phone text not null, ok boolean not null, at timestamptz not null default now());
+
+-- After-sales requests.
+create table service_tickets (
+  id bigint generated always as identity primary key,
+  code text generated always as ('T-' || lpad(id::text, 4, '0')) stored,
+  installation_id bigint not null references installations(id),
+  problem text,
+  source text not null default 'portal' check (source in ('portal', 'admin')),
+  status text not null default 'open' check (status in ('open', 'following', 'solved')),
+  seen_by uuid references app_users(id), seen_at timestamptz,
+  solved_by uuid references app_users(id), solved_at timestamptz, solution text,
+  created_at timestamptz not null default now()
+);
+
+create table ticket_notes (
+  id bigint generated always as identity primary key,
+  ticket_id bigint not null references service_tickets(id),
+  body text not null,
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
+);
+
+-- Seven Partners rewards. A cycle runs from one payout to the next; history is never erased.
+create table loyalty_cycles (
+  id bigint generated always as identity primary key,
+  engineer_id bigint not null references engineers(id),
+  opened_at timestamptz not null default now(),
+  closed_at timestamptz
+);
+create unique index one_open_cycle on loyalty_cycles (engineer_id) where closed_at is null;
+
+create table loyalty_entries (
+  id bigint generated always as identity primary key,
+  engineer_id bigint not null references engineers(id),
+  cycle_id bigint not null references loyalty_cycles(id),
+  installation_id bigint not null unique references installations(id),  -- an installation counts once
+  base_amount numeric(14, 2) not null,
+  devices int not null,
+  at timestamptz not null default now()
+);
+
+create table payout_requests (
+  id bigint generated always as identity primary key,
+  engineer_id bigint not null references engineers(id),
+  cycle_id bigint not null references loyalty_cycles(id),
+  source text not null check (source in ('portal', 'admin')),
+  status text not null default 'requested' check (status in ('requested', 'confirmed', 'paid', 'rejected')),
+  points numeric(14, 2), amount numeric(14, 2),   -- fixed when confirmed
+  cutoff timestamptz,                             -- entries up to here are paid by this request
+  consent_note text,
+  requested_by uuid references app_users(id),     -- null when the engineer asked from the portal
+  confirmed_by uuid references app_users(id), confirmed_at timestamptz,
+  paid_by uuid references app_users(id), paid_at timestamptz, account_id bigint references cash_accounts(id),
+  requested_at timestamptz not null default now()
+);
+
+-- Settings the owner can change (rates, point value...). Values marked demo are not approved numbers.
+create table settings (key text primary key, value jsonb not null, updated_by uuid references app_users(id), updated_at timestamptz not null default now());
+
+create table notifications (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references app_users(id),
+  kind text not null,
+  title text not null,
+  body text,
+  ref_type text, ref_id bigint,
+  at timestamptz not null default now(),
+  read_at timestamptz
+);
+create index on notifications (user_id, read_at);
+
+create table audit_log (
+  id bigint generated always as identity primary key,
+  at timestamptz not null default now(),
+  actor uuid,
+  action text not null,
+  table_name text, record_id text,
+  old jsonb, new jsonb
+);
+
+-- Nothing is reachable directly; the functions are the only door.
+do $$ declare t text; begin
+  for t in select tablename from pg_tables where schemaname = 'public' loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on public.%I from anon, authenticated', t);
+  end loop;
+end $$;
+
+
+-- ===== 15_finance_schema.sql =====
+-- Seven Air: the accounts side. Expenses, transfers, the reserve, corrections, partners' accounts,
+-- recurring obligations, suppliers, stock, the weekly closing, the sales team and the technicians.
+-- Money still lives in cash_movements: every table here points to the movements it created.
+
+alter table cash_movements drop constraint cash_movements_kind_check;
+alter table cash_movements add constraint cash_movements_kind_check check (kind in (
+  'opening', 'collection', 'refund', 'cashback', 'expense', 'transfer_in', 'transfer_out', 'fee', 'correction',
+  'to_reserve', 'from_reserve', 'supplier_payment', 'partner_draw', 'partner_payout', 'shortage', 'surplus'));
+alter table cash_accounts add column location text;          -- where the reserve physically is
+
+alter table collections drop constraint collections_kind_check;
+alter table collections add constraint collections_kind_check check (kind in ('deposit', 'partial', 'final', 'refund', 'correction'));
+alter table collections drop constraint collections_amount_check;
+alter table collections add constraint collections_amount_check check (amount > 0 or kind = 'correction');
+
+-- What an installation costs us: transport (900 inside Cairo and Giza, or the real cost outside) and the products used.
+alter table installations add column transport_cost numeric(14, 2);
+alter table installations add column cost_snapshot numeric(14, 2);         -- fixed once, when stock is deducted
+alter table installations add column stock_done_at timestamptz;
+
+-- ── expenses ──
+create table expenses (
+  id bigint generated always as identity primary key,
+  account_id bigint not null references cash_accounts(id),
+  amount numeric(14, 2) not null check (amount > 0),
+  category text not null,
+  description text not null,
+  spent_on date not null,                       -- the period it belongs to (may differ from the day it was paid)
+  link_type text check (link_type in ('supplier', 'technician', 'employee', 'engineer', 'obligation', 'installation', 'transfer')),
+  link_id bigint,
+  link_user uuid references app_users(id),
+  source text not null default 'manual' check (source in ('manual', 'fee', 'salary', 'tech_pay', 'tech_advance', 'cashback', 'obligation', 'refund')),
+  movement_id bigint references cash_movements(id),
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
+);
+create index on expenses (spent_on);
+
+-- ── transfers between custody holders ──
+create table transfers (
+  id bigint generated always as identity primary key,
+  from_account bigint not null references cash_accounts(id),
+  to_account bigint not null references cash_accounts(id),
+  amount numeric(14, 2) not null check (amount > 0),
+  fee numeric(14, 2) not null default 0 check (fee >= 0),
+  note text,
+  status text not null default 'pending' check (status in ('pending', 'confirmed', 'cancelled')),
+  by_user uuid not null references app_users(id),
+  confirmed_by uuid references app_users(id),
+  created_at timestamptz not null default now(),
+  confirmed_at timestamptz,
+  reminded_at timestamptz
+);
+
+-- ── the reserve: every move needs all four partners ──
+create table reserve_requests (
+  id bigint generated always as identity primary key,
+  kind text not null check (kind in ('deposit', 'withdraw')),
+  amount numeric(14, 2) not null check (amount > 0),
+  reason text not null,
+  account_id bigint not null references cash_accounts(id),   -- the operating account money comes from (deposit) or goes to (withdraw)
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'executed')),
+  week_id bigint,
+  requested_by uuid not null references app_users(id),
+  executed_by uuid references app_users(id),
+  created_at timestamptz not null default now(),
+  executed_at timestamptz
+);
+create table reserve_votes (
+  request_id bigint not null references reserve_requests(id),
+  partner_key text not null check (partner_key in ('abdelrahman', 'mohamed', 'ibrahim', 'youssef')),
+  approve boolean not null,
+  note text,
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now(),
+  primary key (request_id, partner_key)
+);
+
+-- ── corrections: never edit a movement; ask, the owner approves, a new movement fixes it ──
+create table corrections (
+  id bigint generated always as identity primary key,
+  movement_id bigint not null references cash_movements(id),
+  old_amount numeric(14, 2) not null,
+  new_amount numeric(14, 2) not null,
+  reason text not null,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  requested_by uuid not null references app_users(id),
+  decided_by uuid references app_users(id),
+  created_at timestamptz not null default now(),
+  decided_at timestamptz,
+  fix_movement_id bigint references cash_movements(id)
+);
+
+-- ── partners' personal accounts (not the company cash they hold) ──
+create table partner_entries (
+  id bigint generated always as identity primary key,
+  partner_key text not null check (partner_key in ('abdelrahman', 'mohamed', 'ibrahim', 'youssef')),
+  kind text not null check (kind in ('opening', 'draw', 'profit_share', 'payout', 'shortage', 'settlement')),
+  amount numeric(14, 2) not null,               -- + the company owes the partner more, − less
+  note text,
+  movement_id bigint references cash_movements(id),
+  week_id bigint,
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
+);
+
+-- ── recurring obligations (ads, rent...) and their due dates ──
+create table obligations (
+  id bigint generated always as identity primary key,
+  name text not null,
+  amount numeric(14, 2) not null check (amount > 0),
+  category text not null default 'أخرى',
+  every_days int check (every_days > 0),        -- every N days from start_on …
+  month_days int[],                             -- … or on these days of each month
+  start_on date not null,
+  status text not null default 'active' check (status in ('requested', 'active', 'stopped', 'rejected')),
+  requested_by uuid not null references app_users(id),
+  decided_by uuid references app_users(id),
+  created_at timestamptz not null default now()
+);
+create table obligation_dues (
+  id bigint generated always as identity primary key,
+  obligation_id bigint not null references obligations(id),
+  due_on date not null,
+  amount numeric(14, 2) not null,
+  status text not null default 'open' check (status in ('open', 'paid', 'skipped')),
+  unique (obligation_id, due_on)
+);
+
+-- ── suppliers, purchases and payments ──
+create table suppliers (
+  id bigint generated always as identity primary key,
+  name text not null,
+  phone text,
+  notes text,
+  opening_balance numeric(14, 2) not null default 0,   -- what we owed them on the day the system started
+  active boolean not null default true,
+  created_by uuid not null references app_users(id),
+  created_at timestamptz not null default now()
+);
+create table products (
+  id bigint generated always as identity primary key,
+  sku text unique,
+  name text not null,
+  kind text not null default 'part' check (kind in ('device', 'part', 'extra')),
+  size text,
+  unit text not null default 'قطعة',
+  avg_cost numeric(14, 4) not null default 0,     -- weighted average purchase cost, never the sale price
+  sale_price numeric(14, 2),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+create table kit_parts (                           -- what comes with each device
+  device_id bigint not null references products(id),
+  part_id bigint not null references products(id),
+  qty numeric(12, 3) not null check (qty > 0),
+  primary key (device_id, part_id)
+);
+create table purchase_invoices (
+  id bigint generated always as identity primary key,
+  supplier_id bigint not null references suppliers(id),
+  number text,
+  invoice_date date not null,
+  total numeric(14, 2) not null check (total >= 0),
+  paid_now boolean not null default false,         -- a cash purchase, paid at once from custody
+  note text,
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
+);
+create table purchase_lines (
+  id bigint generated always as identity primary key,
+  invoice_id bigint not null references purchase_invoices(id),
+  product_id bigint not null references products(id),
+  qty numeric(12, 3) not null check (qty > 0),
+  unit_cost numeric(14, 4) not null check (unit_cost >= 0)
+);
+create table supplier_pay_requests (
+  id bigint generated always as identity primary key,
+  supplier_id bigint not null references suppliers(id),
+  amount numeric(14, 2) not null check (amount > 0),          -- asked
+  approved_amount numeric(14, 2),                               -- what the owner allowed
+  note text,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'done', 'closed')),
+  requested_by uuid not null references app_users(id),
+  decided_by uuid references app_users(id),
+  created_at timestamptz not null default now(),
+  decided_at timestamptz
+);
+create table supplier_payments (
+  id bigint generated always as identity primary key,
+  supplier_id bigint not null references suppliers(id),
+  request_id bigint references supplier_pay_requests(id),
+  invoice_id bigint references purchase_invoices(id),
+  amount numeric(14, 2) not null check (amount > 0),
+  account_id bigint not null references cash_accounts(id),
+  reference text,
+  movement_id bigint references cash_movements(id),
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
+);
+
+-- ── stock ──
+create table installation_items (
+  id bigint generated always as identity primary key,
+  installation_id bigint not null references installations(id),
+  product_id bigint not null references products(id),
+  qty numeric(12, 3) not null check (qty > 0)
+);
+create table stock_moves (
+  id bigint generated always as identity primary key,
+  product_id bigint not null references products(id),
+  qty numeric(12, 3) not null,                     -- + in, − out
+  unit_cost numeric(14, 4) not null default 0,
+  kind text not null check (kind in ('opening', 'purchase', 'install', 'adjust')),
+  ref_type text, ref_id bigint,
+  note text,
+  by_user uuid references app_users(id),
+  at timestamptz not null default now()
+);
+create index on stock_moves (product_id);
+
+-- ── the weekly closing (Friday to Thursday) ──
+create table weeks (
+  id bigint generated always as identity primary key,
+  starts_on date not null unique,                  -- a Friday
+  ends_on date not null,
+  status text not null default 'open' check (status in ('open', 'closed')),
+  snapshot jsonb,
+  distributable numeric(14, 2),
+  note text,
+  closed_by uuid references app_users(id),
+  closed_at timestamptz
+);
+create table week_counts (
+  id bigint generated always as identity primary key,
+  week_id bigint not null references weeks(id),
+  account_id bigint not null references cash_accounts(id),
+  book numeric(14, 2) not null,
+  actual numeric(14, 2) not null,
+  status text not null default 'counted' check (status in ('counted', 'charged', 'surplus_kept')),
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now(),
+  unique (week_id, account_id)
+);
+
+-- ── sales team ──
+create table sales_profiles (
+  user_id uuid primary key references app_users(id),
+  base_salary numeric(14, 2) not null default 0
+);
+create table sales_targets (
+  user_id uuid not null references app_users(id),
+  month date not null,                             -- first day of the month
+  target numeric(14, 2) not null check (target >= 0),
+  primary key (user_id, month)
+);
+create table attendance (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references app_users(id),
+  day date not null,
+  status text not null default 'work' check (status in ('work', 'off')),
+  check_in timestamptz, check_out timestamptz,
+  late_minutes int not null default 0,
+  break_start timestamptz,                         -- a break in progress
+  break_minutes int not null default 0,
+  note text,
+  unique (user_id, day)
+);
+create table sales_daily (
+  user_id uuid not null references app_users(id),
+  day date not null,
+  chats_start int, chats_end int,
+  quotes_start int, quotes_end int,
+  calls int, visits int, followups int, pending int, lost int,
+  note text,
+  updated_by uuid references app_users(id),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, day)
+);
+create table sales_adjustments (                   -- deductions or advances on a month's pay, entered by Mohamed or the owner
+  id bigint generated always as identity primary key,
+  user_id uuid not null references app_users(id),
+  month date not null,
+  kind text not null check (kind in ('deduction', 'advance', 'bonus')),
+  amount numeric(14, 2) not null check (amount > 0),
+  note text,
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
+);
+
+-- ── technicians ──
+create table technicians (
+  id bigint generated always as identity primary key,
+  name text not null,
+  phone text,
+  daily_wage numeric(14, 2) not null check (daily_wage >= 0),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+create table tech_week_wages (                     -- the daily wage fixed for that week, so old weeks never change
+  tech_id bigint not null references technicians(id),
+  week_start date not null,
+  daily_wage numeric(14, 2) not null,
+  primary key (tech_id, week_start)
+);
+create table tech_days (
+  tech_id bigint not null references technicians(id),
+  day date not null,
+  status text check (status in ('present', 'absent', 'unpaid')),
+  overtime numeric(3, 1) not null default 0 check (overtime in (0, 0.5, 1, 2)),
+  deduction numeric(3, 1) not null default 0 check (deduction in (0, 0.5, 1, 2)),
+  note text,
+  updated_by uuid references app_users(id),
+  updated_at timestamptz not null default now(),
+  primary key (tech_id, day)
+);
+create table tech_money (                          -- advances on any day and weekly pay, both real money out of custody
+  id bigint generated always as identity primary key,
+  tech_id bigint not null references technicians(id),
+  week_start date not null,
+  kind text not null check (kind in ('advance', 'pay')),
+  amount numeric(14, 2) not null check (amount > 0),
+  expense_id bigint references expenses(id),
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
+);
+
+-- ── quotes made inside the app (the quick quote and the 3D quote) ──
+create table quotes (
+  id bigint generated always as identity primary key,
+  code text generated always as ('Q-' || lpad(id::text, 4, '0')) stored,
+  kind text not null check (kind in ('simple', '3d')),
+  sales_id uuid not null references app_users(id),
+  customer_name text,
+  customer_phone text,
+  total numeric(14, 2) not null default 0,
+  items jsonb not null default '[]',
+  sig text,                                        -- the same quote sent twice is recorded once
+  installation_id bigint references installations(id),
+  created_at timestamptz not null default now()
+);
+create index on quotes (sales_id, created_at);
+
+-- «هل تم استلام ديبوزيت؟» on the job form: what the salesperson says the customer paid, until Mohamed or Ibrahim records it in his custody.
+alter table installations add column deposit_claim numeric(14, 2);
+
+
+-- ===== 20_logic.sql =====
+-- Seven Air operating system: every rule lives here, on the server.
+-- The app only calls these functions. Each one checks who is asking before it reads or changes anything.
+
+-- ───────────── who is asking ─────────────
+create or replace function me() returns app_users language plpgsql stable security definer set search_path = public as $$
+declare u app_users;
+begin
+  select * into u from app_users where id = auth.uid() and active;
+  if not found then raise exception 'not_signed_in' using errcode = '42501'; end if;
+  return u;
+end $$;
+
+-- What each person may do. Kept in one place so the rules read like the agreement.
+create or replace function can(u app_users, what text) returns boolean language sql immutable as $$
+  -- coalesce: someone with no partner key (the sales team) must get a clear "no", never an unknown that slips through
+  select coalesce(case what
+    when 'manage' then u.role in ('owner', 'partner')
+    when 'see_money' then u.role in ('owner', 'partner')
+    when 'collect' then u.partner_key in ('mohamed', 'ibrahim')
+    when 'location_ok' then u.partner_key in ('mohamed', 'ibrahim') or u.role = 'owner'
+    when 'distribute' then u.partner_key = 'ibrahim' or u.role = 'owner'
+    when 'discount' then u.partner_key = 'mohamed' or u.role = 'owner'
+    when 'activate' then u.partner_key = 'mohamed' or u.role = 'owner'
+    when 'owner' then u.role = 'owner'
+    when 'sell' then u.role in ('owner', 'partner', 'sales')
+    when 'partner' then u.role in ('owner', 'partner') and u.partner_key is not null   -- votes on the reserve
+    when 'sales_manager' then u.partner_key = 'mohamed' or u.role = 'owner'            -- attendance, targets, sales pay
+    when 'techs' then u.partner_key = 'ibrahim' or u.role = 'owner'                    -- the technicians' sheet
+    when 'stock' then u.partner_key = 'youssef' or u.role = 'owner'                    -- products, stock, purchase invoices
+    when 'is_sales' then u.role = 'sales'
+    else false end, false)
+$$;
+
+create or replace function must(what text) returns app_users language plpgsql stable security definer set search_path = public as $$
+declare u app_users := me();
+begin
+  if not can(u, what) then raise exception 'not_allowed:%', what using errcode = '42501'; end if;
+  return u;
+end $$;
+
+create or replace function cairo_today() returns date language sql stable as $$ select (now() at time zone 'Africa/Cairo')::date $$;
+
+create or replace function mgmt_ids() returns uuid[] language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(id), '{}') from app_users where active and role in ('owner', 'partner')
+$$;
+create or replace function key_ids(keys text[]) returns uuid[] language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(id), '{}') from app_users where active and (partner_key = any(keys) or (role = 'owner' and 'owner' = any(keys)))
+$$;
+
+create or replace function notify(who uuid[], p_kind text, p_title text, p_body text, p_ref_type text, p_ref_id bigint) returns void
+language sql security definer set search_path = public as $$
+  insert into notifications (user_id, kind, title, body, ref_type, ref_id)
+  select distinct u, p_kind, p_title, p_body, p_ref_type, p_ref_id from unnest(who) u
+  where exists (select 1 from app_users a where a.id = u and a.active)
+$$;
+
+create or replace function log_event(p_inst bigint, p_kind text, p_data jsonb default '{}') returns void
+language sql security definer set search_path = public as $$
+  insert into installation_events (installation_id, kind, data, by_user) values (p_inst, p_kind, coalesce(p_data, '{}'), auth.uid())
+$$;
+
+create or replace function money_txt(n numeric) returns text language sql immutable as $$
+  select to_char(n, 'FM999,999,999,990') || case when n <> trunc(n) then to_char(n - trunc(n), 'FM.00') else '' end
+$$;
+
+-- ───────────── money of one installation ─────────────
+create or replace function inst_money(p_id bigint) returns jsonb language sql stable security definer set search_path = public as $$
+  with i as (select * from installations where id = p_id),
+  d as (select coalesce(sum(amount) filter (where status = 'approved'), 0) ok, coalesce(sum(amount) filter (where status = 'pending'), 0) pend from discounts where installation_id = p_id),
+  c as (select coalesce(sum(case when kind = 'refund' then -amount else amount end), 0) paid,
+               coalesce(sum(amount) filter (where kind = 'deposit'), 0) dep from collections where installation_id = p_id)
+  select jsonb_build_object('total', i.total_price, 'discount', d.ok, 'discount_pending', d.pend,
+    'due', i.total_price - d.ok, 'paid', c.paid, 'deposit', c.dep, 'remaining', greatest(i.total_price - d.ok - c.paid, 0),
+    'state', case when i.collected_at is not null then 'full' when c.paid <= 0 then 'none' when c.dep = c.paid then 'deposit' else 'partial' end)
+  from i, d, c
+$$;
+
+create or replace function inst_missing(i installations) returns text[] language sql immutable as $$
+  select array_remove(array[
+    case when coalesce(i.location_url, '') = '' and i.location_ok_at is null then 'location' end,
+    case when coalesce(i.address, '') = '' then 'address' end,
+    case when not i.quote_sent then 'quote' end,
+    case when not i.extras_informed then 'extras' end
+  ], null)
+$$;
+
+-- ───────────── signing in ─────────────
+create or replace function app_me() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := me();
+begin
+  return jsonb_build_object('id', u.id, 'name', u.name, 'role', u.role, 'partner_key', u.partner_key,
+    'can', (select jsonb_object_agg(w, can(u, w)) from unnest(array['manage', 'see_money', 'collect', 'location_ok', 'distribute', 'discount', 'activate', 'owner', 'sell', 'partner', 'sales_manager', 'techs', 'stock', 'is_sales']) w),
+    'unread', (select count(*) from notifications where user_id = u.id and read_at is null));
+end $$;
+
+-- ───────────── installations ─────────────
+create or replace function inst_row(i installations, u app_users) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare w warranties; m jsonb := inst_money(i.id);
+begin
+  select * into w from warranties where installation_id = i.id;
+  return jsonb_build_object('id', i.id, 'code', i.code, 'date', i.scheduled_date, 'time', i.time_text,
+    'customer', i.customer_name, 'phone', i.customer_phone, 'address', i.address, 'location_url', i.location_url,
+    'region', i.region, 'status', i.status, 'team', i.team_text, 'total', i.total_price, 'devices', i.devices_count,
+    'sales', (select name from app_users where id = i.sales_id), 'sales_id', i.sales_id,
+    'missing', to_jsonb(inst_missing(i)), 'money', m, 'collected', i.collected_at is not null,
+    'deposit_claim', case when coalesce(i.deposit_claim, 0) > (m->>'deposit')::numeric and i.status <> 'cancelled' then i.deposit_claim - (m->>'deposit')::numeric end,
+    'warranty', case when w.id is null then null else jsonb_build_object('status', w.status, 'ends_on', w.ends_on, 'exception', w.owner_exception) end,
+    'engineer', (select jsonb_build_object('id', e.id, 'name', e.name) from engineers e where e.id = i.engineer_id));
+end $$;
+
+create or replace function installations_list(p_from date default null, p_to date default null, p_view text default 'all') returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare u app_users := me();
+begin
+  return coalesce((select jsonb_agg(inst_row(i, u) order by i.scheduled_date, i.id)
+    from installations i
+    where (can(u, 'manage') or i.sales_id is not distinct from u.id)
+      and (p_from is null or i.scheduled_date >= p_from) and (p_to is null or i.scheduled_date <= p_to)
+      and case p_view
+        when 'open' then i.status not in ('cancelled') and i.collected_at is null
+        when 'missing' then cardinality(inst_missing(i)) > 0 and i.status not in ('cancelled')
+        when 'to_collect' then i.status = 'installed' and i.collected_at is null
+        when 'to_activate' then i.collected_at is not null and not exists (select 1 from warranties w where w.installation_id = i.id)
+        else true end), '[]');
+end $$;
+
+create or replace function installation_get(p_id bigint) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := me(); i installations; r jsonb; money_ok boolean;
+begin
+  select * into i from installations where id = p_id;
+  if not found or not (can(u, 'manage') or i.sales_id is not distinct from u.id) then raise exception 'not_found'; end if;
+  money_ok := can(u, 'see_money');
+  r := inst_row(i, u) || jsonb_build_object(
+    'details', i.details, 'transport', i.transport_amount, 'extras_informed', i.extras_informed, 'quote_sent', i.quote_sent,
+    'finished_home', i.finished_home, 'quote_ref', i.quote_ref, 'sales_notes', i.sales_notes, 'created_at', i.created_at,
+    'location_ok_by', (select name from app_users where id = i.location_ok_by),
+    'events', (select coalesce(jsonb_agg(jsonb_build_object('kind', e.kind, 'data', e.data, 'by', a.name, 'at', e.at) order by e.at), '[]')
+               from installation_events e left join app_users a on a.id = e.by_user where e.installation_id = i.id),
+    'comments', (select coalesce(jsonb_agg(jsonb_build_object('body', c.body, 'by', a.name, 'at', c.at) order by c.at), '[]')
+               from installation_comments c join app_users a on a.id = c.by_user where c.installation_id = i.id),
+    'discounts', (select coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'amount', d.amount, 'reason', d.reason, 'status', d.status,
+               'by', a.name, 'decided_by', b.name, 'at', d.requested_at) order by d.id), '[]')
+               from discounts d join app_users a on a.id = d.requested_by left join app_users b on b.id = d.decided_by where d.installation_id = i.id),
+    'items', (select coalesce(jsonb_agg(jsonb_build_object('product_id', x.product_id, 'name', p.name, 'qty', x.qty, 'unit', p.unit, 'kind', p.kind) order by p.kind, p.name), '[]')
+               from installation_items x join products p on p.id = x.product_id where x.installation_id = i.id),
+    'stock_done', i.stock_done_at is not null,
+    'profit', case when money_ok and i.collected_at is not null then jsonb_build_object('cost', i.cost_snapshot, 'transport', job_transport_cost(i),
+               'profit', (inst_money(i.id)->>'paid')::numeric - coalesce(i.cost_snapshot, 0) - job_transport_cost(i)) end,
+    -- the sales team sees that money arrived, never who holds it or how it came
+    'collections', (select coalesce(jsonb_agg(case when money_ok then jsonb_build_object('kind', c.kind, 'amount', c.amount, 'at', c.at,
+               'by', a.name, 'account', ca.label, 'reference', c.reference)
+               else jsonb_build_object('kind', c.kind, 'amount', c.amount, 'at', c.at) end order by c.at), '[]')
+               from collections c join app_users a on a.id = c.by_user join cash_accounts ca on ca.id = c.account_id where c.installation_id = i.id));
+  return r;
+end $$;
+
+create or replace function installation_save(p_id bigint, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sell'); i installations; new_id bigint; eng bigint;
+begin
+  if coalesce(trim(p->>'customer_name'), '') = '' or coalesce(trim(p->>'customer_phone'), '') = '' then raise exception 'customer_required'; end if;
+  if (p->>'scheduled_date') is null then raise exception 'date_required'; end if;
+  if coalesce((p->>'total_price')::numeric, -1) < 0 then raise exception 'price_required'; end if;
+  if p->>'region' = 'outside' and coalesce((p->>'transport_amount')::numeric, 0) <= 0 then raise exception 'transport_required'; end if;
+  eng := nullif(p->>'engineer_id', '')::bigint;
+  if p_id is null then
+    insert into installations (scheduled_date, time_text, sales_id, customer_name, customer_phone, address, location_url, details, devices_count,
+      total_price, region, transport_amount, extras_informed, quote_sent, finished_home, quote_ref, sales_notes, engineer_id)
+    values ((p->>'scheduled_date')::date, p->>'time_text',
+      case when can(u, 'manage') and p ? 'sales_id' then (p->>'sales_id')::uuid else u.id end,
+      trim(p->>'customer_name'), trim(p->>'customer_phone'), p->>'address', nullif(trim(p->>'location_url'), ''), p->>'details',
+      coalesce((p->>'devices_count')::int, 1), (p->>'total_price')::numeric, coalesce(p->>'region', 'inside'),
+      case when p->>'region' = 'outside' then coalesce((p->>'transport_amount')::numeric, 0) else 0 end,
+      coalesce((p->>'extras_informed')::boolean, false), coalesce((p->>'quote_sent')::boolean, false),
+      (p->>'finished_home')::boolean, p->>'quote_ref', p->>'sales_notes', eng)
+    returning * into i;
+    perform log_event(i.id, 'created');
+    perform notify(mgmt_ids(), 'installation_new', 'تركيبة جديدة ' || i.code,
+      u.name || '، ' || i.customer_name || '، ' || to_char(i.scheduled_date, 'DD/MM') || coalesce(' ' || i.time_text, ''), 'installation', i.id);
+    if cardinality(inst_missing(i)) > 0 then
+      perform notify(key_ids(array['owner', 'mohamed', 'ibrahim']), 'installation_missing', 'تركيبة ناقصة بيانات ' || i.code,
+        'رفعها ' || u.name || '. الناقص: ' || array_to_string(inst_missing(i), '، '), 'installation', i.id);
+    end if;
+    if coalesce(nullif(p->>'deposit_claim', '')::numeric, 0) > 0 then
+      update installations set deposit_claim = (p->>'deposit_claim')::numeric where id = i.id;
+      -- someone who holds custody records it at once from the form; otherwise Mohamed and Ibrahim are asked who received it
+      if not can(u, 'collect') then
+        perform notify(key_ids(array['mohamed', 'ibrahim']), 'deposit_claim', 'عربون ' || money_txt((p->>'deposit_claim')::numeric) || ' جنيه على ' || i.code,
+          u.name || ' بيقول العميل دفع عربون. اللي استلمه يسجله في عهدته.', 'installation', i.id);
+      end if;
+    end if;
+    return jsonb_build_object('id', i.id, 'code', i.code);
+  end if;
+  select * into i from installations where id = p_id for update;
+  if not found or not (can(u, 'manage') or (i.sales_id is not distinct from u.id and i.status in ('new', 'seen'))) then raise exception 'not_allowed:edit' using errcode = '42501'; end if;
+  if i.collected_at is not null then raise exception 'locked_after_collection'; end if;
+  update installations set scheduled_date = (p->>'scheduled_date')::date, time_text = p->>'time_text', customer_name = trim(p->>'customer_name'),
+    customer_phone = trim(p->>'customer_phone'), address = p->>'address', location_url = nullif(trim(p->>'location_url'), ''), details = p->>'details',
+    devices_count = coalesce((p->>'devices_count')::int, 1), total_price = (p->>'total_price')::numeric, region = coalesce(p->>'region', 'inside'),
+    transport_amount = case when p->>'region' = 'outside' then coalesce((p->>'transport_amount')::numeric, 0) else 0 end,
+    extras_informed = coalesce((p->>'extras_informed')::boolean, false), quote_sent = coalesce((p->>'quote_sent')::boolean, false),
+    finished_home = (p->>'finished_home')::boolean, quote_ref = p->>'quote_ref', sales_notes = p->>'sales_notes',
+    engineer_id = case when can(u, 'manage') then eng else engineer_id end, updated_at = now()
+  where id = p_id;
+  perform log_event(p_id, 'edited', jsonb_build_object('before', to_jsonb(i) - 'code'));
+  return jsonb_build_object('id', p_id, 'code', i.code);
+end $$;
+
+create or replace function installation_status(p_id bigint, p_status text, p_note text default null, p_date date default null, p_time text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); i installations; t text;
+begin
+  select * into i from installations where id = p_id for update;
+  if not found or not (can(u, 'manage') or i.sales_id is not distinct from u.id) then raise exception 'not_found'; end if;
+  if i.status = 'cancelled' then raise exception 'already_cancelled'; end if;
+  case p_status
+    when 'seen' then perform must('distribute');
+    when 'distributed' then perform must('distribute');
+      if coalesce(trim(p_note), '') = '' then raise exception 'team_required'; end if;
+    when 'installed' then perform must('manage');
+    when 'postponed' then if p_date is null then raise exception 'date_required'; end if;
+      if i.collected_at is not null then raise exception 'locked_after_collection'; end if;
+    when 'cancelled' then if coalesce(trim(p_note), '') = '' then raise exception 'reason_required'; end if;
+      if i.collected_at is not null then raise exception 'locked_after_collection'; end if;
+    else raise exception 'bad_status';
+  end case;
+  -- a job is not handed to a team without a map link, unless Mohamed, Ibrahim or the owner accepted the address
+  if p_status in ('distributed', 'installed') and 'location' = any(inst_missing(i)) then raise exception 'location_needed'; end if;
+  update installations set status = case when p_status = 'postponed' then 'postponed' else p_status end,
+    team_text = case when p_status = 'distributed' then trim(p_note) else team_text end,
+    scheduled_date = coalesce(p_date, scheduled_date), time_text = case when p_status = 'postponed' then coalesce(p_time, time_text) else time_text end,
+    updated_at = now() where id = p_id;
+  perform log_event(p_id, p_status, jsonb_build_object('note', p_note, 'old_date', i.scheduled_date, 'new_date', p_date, 'old_time', i.time_text, 'new_time', p_time));
+  if p_status in ('postponed', 'cancelled') then
+    t := case p_status when 'postponed' then 'تأجيل تركيبة ' else 'إلغاء تركيبة ' end || i.code;
+    perform notify(mgmt_ids() || i.sales_id, 'installation_' || p_status, t, i.customer_name || coalesce('، ' || p_note, '') ||
+      case when p_date is not null then '، الميعاد الجديد ' || to_char(p_date, 'DD/MM') else '' end, 'installation', p_id);
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- A detailed address can stand in for the map link, if Mohamed, Ibrahim or the owner accept it.
+create or replace function installation_location_ok(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('location_ok'); i installations;
+begin
+  select * into i from installations where id = p_id for update;
+  if coalesce(trim(i.address), '') = '' then raise exception 'address_required'; end if;
+  update installations set location_ok_by = u.id, location_ok_at = now() where id = p_id;
+  perform log_event(p_id, 'location_ok');
+  perform notify(mgmt_ids() || i.sales_id, 'location_ok', 'اعتماد العنوان بدون لوكيشن ' || i.code, u.name, 'installation', p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function installation_comment(p_id bigint, p_body text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); i installations;
+begin
+  select * into i from installations where id = p_id;
+  if not found or not (can(u, 'manage') or i.sales_id is not distinct from u.id) then raise exception 'not_found'; end if;
+  if coalesce(trim(p_body), '') = '' then raise exception 'empty'; end if;
+  insert into installation_comments (installation_id, body, by_user) values (p_id, trim(p_body), u.id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- The message Ibrahim pastes in the «ترتيب التركيبات» group: what the team needs, nothing about costs or custody.
+create or replace function installation_team_text(p_id bigint) returns text language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('manage'); i installations; m jsonb;
+begin
+  select * into i from installations where id = p_id;
+  m := inst_money(p_id);
+  return concat_ws(E'\n',
+    '🗓 ' || to_char(i.scheduled_date, 'DD/MM/YYYY') || coalesce(' — ' || i.time_text, ''),
+    'رقم التركيبة: ' || i.code,
+    'السيلز: ' || (select name from app_users where id = i.sales_id),
+    'العميل: ' || i.customer_name, 'التليفون: ' || i.customer_phone,
+    'العنوان: ' || coalesce(i.address, '—'),
+    case when i.location_url is not null then 'اللوكيشن: ' || i.location_url end,
+    'التفاصيل: ' || coalesce(i.details, '—'),
+    'المطلوب من العميل: ' || money_txt((m->>'remaining')::numeric) || ' جنيه' ||
+      case when (m->>'paid')::numeric > 0 then ' (مدفوع مقدم ' || money_txt((m->>'paid')::numeric) || ')' else '' end,
+    case when i.region = 'outside' then 'خارج القاهرة والجيزة' end,
+    case when coalesce(i.team_text, '') <> '' then 'التيم: ' || i.team_text end,
+    case when coalesce(i.sales_notes, '') <> '' then 'ملاحظات: ' || i.sales_notes end);
+end $$;
+
+-- ───────────── money in ─────────────
+-- Everything owed has arrived: the installation becomes a sale, and the engineer earns, once.
+create or replace function loyalty_count(p_id bigint) returns void language plpgsql security definer set search_path = public as $$
+declare i installations; m jsonb := inst_money(p_id); cyc bigint; base numeric;
+begin
+  select * into i from installations where id = p_id;
+  if i.engineer_id is null or i.collected_at is null or exists (select 1 from loyalty_entries where installation_id = p_id) then return; end if;
+  select id into cyc from loyalty_cycles where engineer_id = i.engineer_id and closed_at is null;
+  if cyc is null then insert into loyalty_cycles (engineer_id) values (i.engineer_id) returning id into cyc; end if;
+  base := (m->>'paid')::numeric - case when coalesce((select (value->>'include_transport')::boolean from settings where key = 'loyalty'), false) then 0 else i.transport_amount end;
+  insert into loyalty_entries (engineer_id, cycle_id, installation_id, base_amount, devices) values (i.engineer_id, cyc, p_id, greatest(base, 0), i.devices_count);
+end $$;
+
+create or replace function finalize_collection(p_id bigint) returns void language plpgsql security definer set search_path = public as $$
+declare i installations; m jsonb;
+begin
+  select * into i from installations where id = p_id for update;
+  if i.collected_at is not null then return; end if;
+  m := inst_money(p_id);
+  if (m->>'remaining')::numeric > 0 or (m->>'discount_pending')::numeric > 0 then return; end if;
+  update installations set collected_at = now() where id = p_id;
+  perform log_event(p_id, 'collected', jsonb_build_object('paid', m->'paid'));
+  perform notify(array[i.sales_id], 'target_up', 'تم استلام تحصيل ' || i.code, 'زاد تارجتك المحقق ' || money_txt((m->>'paid')::numeric) || ' جنيه', 'installation', p_id);
+  perform loyalty_count(p_id);
+  perform stock_deduct(p_id);     -- the products leave the stock once, now (25_finance_logic.sql)
+end $$;
+
+create or replace function collection_record(p_id bigint, p_kind text, p_amount numeric, p_account bigint, p_reference text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); i installations; m jsonb; a cash_accounts; k text; cid bigint;
+begin
+  select * into i from installations where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if i.status = 'cancelled' then raise exception 'cancelled'; end if;
+  select * into a from cash_accounts where id = p_account and active and kind = 'operating';
+  if not found or a.holder_id is distinct from u.id then raise exception 'not_your_account' using errcode = '42501'; end if;
+  m := inst_money(p_id);
+  if (m->>'remaining')::numeric <= 0 then raise exception 'nothing_remaining'; end if;
+  if p_amount is null or p_amount <= 0 then raise exception 'amount_required'; end if;
+  if p_amount > (m->>'remaining')::numeric then raise exception 'more_than_remaining'; end if;
+  k := case p_kind when 'full' then 'final' when 'deposit' then 'deposit' when 'partial' then 'partial' else null end;
+  if k is null then raise exception 'bad_kind'; end if;
+  if k = 'final' and p_amount <> (m->>'remaining')::numeric then raise exception 'full_must_match_remaining'; end if;
+  insert into collections (installation_id, kind, amount, account_id, reference, by_user) values (p_id, k, p_amount, p_account, p_reference, u.id) returning id into cid;
+  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (p_account, p_amount, 'collection', 'collection', cid, i.code, u.id);
+  perform log_event(p_id, 'collection_' || k, jsonb_build_object('amount', p_amount));
+  perform notify(mgmt_ids(), 'collection', u.name || ' استلم ' || money_txt(p_amount) || ' جنيه ' || a.label,
+    i.code || '، ' || i.customer_name || case k when 'deposit' then '، عربون' when 'partial' then '، جزء' else '' end, 'installation', p_id);
+  perform finalize_collection(p_id);
+  return jsonb_build_object('ok', true, 'money', inst_money(p_id));
+end $$;
+
+create or replace function discount_request(p_id bigint, p_amount numeric, p_reason text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); i installations; m jsonb; did bigint; ok boolean;
+begin
+  select * into i from installations where id = p_id for update;
+  if coalesce(trim(p_reason), '') = '' then raise exception 'reason_required'; end if;
+  m := inst_money(p_id);
+  if p_amount <= 0 or p_amount > (m->>'remaining')::numeric then raise exception 'bad_amount'; end if;
+  ok := can(u, 'discount');
+  insert into discounts (installation_id, amount, reason, status, requested_by, decided_by, decided_at)
+  values (p_id, p_amount, trim(p_reason), case when ok then 'approved' else 'pending' end, u.id, case when ok then u.id end, case when ok then now() end)
+  returning id into did;
+  perform log_event(p_id, 'discount_' || case when ok then 'approved' else 'requested' end, jsonb_build_object('amount', p_amount, 'reason', p_reason));
+  perform notify(mgmt_ids(), 'discount', case when ok then 'خصم إضافي ' else 'طلب خصم إضافي ' end || money_txt(p_amount) || ' جنيه، ' || i.code,
+    u.name || ': ' || p_reason || '. السعر ' || money_txt((m->>'due')::numeric) || ' ← ' || money_txt((m->>'due')::numeric - p_amount), 'installation', p_id);
+  if ok then perform finalize_collection(p_id); end if;
+  return jsonb_build_object('ok', true, 'approved', ok);
+end $$;
+
+create or replace function discount_decide(p_discount bigint, p_approve boolean) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('discount'); d discounts;
+begin
+  select * into d from discounts where id = p_discount for update;
+  if d.status <> 'pending' then raise exception 'already_decided'; end if;
+  update discounts set status = case when p_approve then 'approved' else 'rejected' end, decided_by = u.id, decided_at = now() where id = p_discount;
+  perform log_event(d.installation_id, case when p_approve then 'discount_approved' else 'discount_rejected' end, jsonb_build_object('amount', d.amount));
+  perform notify(mgmt_ids(), 'discount', case when p_approve then 'اتوافق على خصم ' else 'اترفض خصم ' end || money_txt(d.amount) || ' جنيه', u.name, 'installation', d.installation_id);
+  if p_approve then perform finalize_collection(d.installation_id); end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Returning a deposit after a cancellation. The movement stays in the history; nothing is erased.
+create or replace function refund_record(p_id bigint, p_amount numeric, p_account bigint, p_reason text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); i installations; a cash_accounts; m jsonb; cid bigint;
+begin
+  select * into i from installations where id = p_id for update;
+  if i.collected_at is not null then raise exception 'locked_after_collection'; end if;
+  if coalesce(trim(p_reason), '') = '' then raise exception 'reason_required'; end if;
+  select * into a from cash_accounts where id = p_account and active and kind = 'operating';
+  if not found or a.holder_id is distinct from u.id then raise exception 'not_your_account' using errcode = '42501'; end if;
+  m := inst_money(p_id);
+  if p_amount <= 0 or p_amount > (m->>'paid')::numeric then raise exception 'bad_amount'; end if;
+  insert into collections (installation_id, kind, amount, account_id, reference, by_user) values (p_id, 'refund', p_amount, p_account, p_reason, u.id) returning id into cid;
+  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (p_account, -p_amount, 'refund', 'collection', cid, i.code, u.id);
+  perform log_event(p_id, 'refund', jsonb_build_object('amount', p_amount, 'reason', p_reason));
+  perform notify(mgmt_ids(), 'refund', 'رد عربون ' || money_txt(p_amount) || ' جنيه، ' || i.code, u.name || ': ' || p_reason, 'installation', p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── Seven Care ─────────────
+create or replace function hash_code(p_salt text, p_code text) returns text language sql immutable as $$
+  select encode(sha256(convert_to(p_salt || ':' || p_code, 'UTF8')), 'hex')
+$$;
+create or replace function new_code() returns text language sql volatile as $$ select lpad(floor(random() * 1000000)::int::text, 6, '0') $$;
+create or replace function new_token() returns text language sql volatile as $$ select replace(gen_random_uuid()::text, '-', '') $$;
+create or replace function norm_phone(p text) returns text language sql immutable as $$
+  select regexp_replace(regexp_replace(translate(coalesce(p, ''), '٠١٢٣٤٥٦٧٨٩', '0123456789'), '\D', '', 'g'), '^(0020|20)(1\d{9})$', '0\2')
+$$;
+
+create or replace function warranty_activate(p_id bigint, p_phone text default null, p_exception boolean default false) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('activate'); i installations; ph text; c text; tk text; w warranties; years int;
+begin
+  select * into i from installations where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if exists (select 1 from warranties where installation_id = p_id) then raise exception 'already_active'; end if;
+  if i.status <> 'installed' then raise exception 'not_installed'; end if;
+  if i.collected_at is null then
+    if not (p_exception and can(u, 'owner')) then raise exception 'collection_first'; end if;
+  end if;
+  ph := norm_phone(coalesce(nullif(p_phone, ''), i.customer_phone));
+  if length(ph) < 8 then raise exception 'phone_required'; end if;
+  c := new_code(); tk := new_token();
+  years := coalesce((select (value->>'years')::int from settings where key = 'warranty'), 3);
+  insert into warranties (installation_id, phone, code_hash, token, starts_on, ends_on, owner_exception, activated_by)
+  values (p_id, ph, hash_code(tk, c), tk, cairo_today(), (cairo_today() + make_interval(years => years))::date, i.collected_at is null, u.id)
+  returning * into w;
+  perform log_event(p_id, 'warranty_activated', jsonb_build_object('exception', w.owner_exception));
+  perform notify(mgmt_ids() || i.sales_id, 'warranty', 'اتفعل ضمان ' || i.code, i.customer_name || '، لحد ' || to_char(w.ends_on, 'DD/MM/YYYY'), 'installation', p_id);
+  if w.owner_exception then
+    perform notify(key_ids(array['owner', 'mohamed', 'ibrahim']), 'warranty_no_collection', 'ضمان مفعّل ولم يُسجل التحصيل ' || i.code,
+      'سجّلوا التحصيلة خلال ساعة', 'installation', p_id);
+  end if;
+  return jsonb_build_object('ok', true, 'code', c, 'token', tk, 'phone', ph, 'ends_on', w.ends_on, 'customer', i.customer_name, 'installation', i.code);
+end $$;
+
+create or replace function warranty_new_code(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('activate'); w warranties; c text := new_code(); i installations;
+begin
+  select * into w from warranties where installation_id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  select * into i from installations where id = p_id;
+  update warranties set code_hash = hash_code(w.token, c) where id = w.id;
+  perform log_event(p_id, 'warranty_code_reissued');
+  return jsonb_build_object('ok', true, 'code', c, 'token', w.token, 'phone', w.phone, 'ends_on', w.ends_on, 'customer', i.customer_name, 'installation', i.code);
+end $$;
+
+create or replace function warranty_suspend(p_id bigint, p_suspend boolean, p_reason text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  if p_suspend and coalesce(trim(p_reason), '') = '' then raise exception 'reason_required'; end if;
+  update warranties set status = case when p_suspend then 'suspended' else 'active' end, suspended_by = u.id, suspended_at = now(),
+    suspend_reason = case when p_suspend then p_reason else suspend_reason end where installation_id = p_id;
+  if not found then raise exception 'not_found'; end if;
+  perform log_event(p_id, case when p_suspend then 'warranty_suspended' else 'warranty_resumed' end, jsonb_build_object('reason', p_reason));
+  perform notify(mgmt_ids(), 'warranty', case when p_suspend then 'اتعلق ضمان ' else 'رجع ضمان ' end || (select code from installations where id = p_id), coalesce(p_reason, ''), 'installation', p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- The customer signs in with the phone the warranty was activated on and the code sent with it.
+create or replace function care_login(p_phone text, p_code text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare ph text := norm_phone(p_phone); w warranties; fails int;
+begin
+  select count(*) into fails from care_attempts where phone = ph and not ok and at > now() - interval '15 minutes';
+  if fails >= 5 then raise exception 'too_many_tries'; end if;
+  select * into w from warranties where phone = ph and code_hash = hash_code(token, trim(coalesce(p_code, ''))) order by id desc limit 1;
+  insert into care_attempts (phone, ok) values (ph, w.id is not null);
+  if w.id is null then raise exception 'wrong_code'; end if;
+  return jsonb_build_object('token', w.token);
+end $$;
+
+create or replace function care_view(p_token text) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare w warranties;
+begin
+  select * into w from warranties where token = p_token;
+  if not found then raise exception 'not_found'; end if;
+  -- everything on the same verified phone: one customer, several homes
+  return jsonb_build_object('phone', w.phone, 'items', (select jsonb_agg(jsonb_build_object(
+      'code', i.code, 'customer', i.customer_name, 'address', i.address, 'location_url', i.location_url, 'details', i.details,
+      'devices', i.devices_count, 'installed_on', i.scheduled_date, 'team', i.team_text, 'sales', s.name,
+      'status', x.status, 'starts_on', x.starts_on, 'ends_on', x.ends_on,
+      'days_left', greatest(x.ends_on - cairo_today(), 0),
+      'open_ticket', (select jsonb_build_object('code', t.code, 'status', t.status, 'at', t.created_at) from service_tickets t
+                      where t.installation_id = i.id and t.status <> 'solved' order by t.id desc limit 1)) order by x.id desc)
+    from warranties x join installations i on i.id = x.installation_id join app_users s on s.id = i.sales_id where x.phone = w.phone));
+end $$;
+
+create or replace function care_request(p_token text, p_code text, p_problem text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare w warranties; i installations; t service_tickets;
+begin
+  select * into w from warranties where token = p_token;
+  if not found then raise exception 'not_found'; end if;
+  select i2.* into i from installations i2 join warranties x on x.installation_id = i2.id where x.phone = w.phone and i2.code = p_code;
+  if not found then raise exception 'not_found'; end if;
+  select * into t from service_tickets where installation_id = i.id and status <> 'solved' order by id desc limit 1;
+  if t.id is null then
+    insert into service_tickets (installation_id, problem, source) values (i.id, nullif(trim(p_problem), ''), 'portal') returning * into t;
+    perform notify(mgmt_ids() || i.sales_id, 'ticket', 'طلب صيانة ' || t.code || '، ' || i.code, i.customer_name || coalesce(': ' || nullif(trim(p_problem), ''), ''), 'ticket', t.id);
+  end if;
+  return jsonb_build_object('ticket', t.code, 'installation', i.code, 'customer', i.customer_name);
+end $$;
+
+-- ───────────── after-sales ─────────────
+create or replace function tickets_list(p_status text default 'open') returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := me();
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'code', t.code, 'status', t.status, 'problem', t.problem, 'at', t.created_at,
+      'installation', i.code, 'installation_id', i.id, 'customer', i.customer_name, 'phone', i.customer_phone, 'sales', s.name,
+      'seen_by', a.name, 'solved_at', t.solved_at, 'solution', t.solution) order by t.status = 'solved', t.created_at desc)
+    from service_tickets t join installations i on i.id = t.installation_id join app_users s on s.id = i.sales_id left join app_users a on a.id = t.seen_by
+    where (can(u, 'manage') or i.sales_id is not distinct from u.id) and (p_status = 'all' or (p_status = 'open' and t.status <> 'solved') or t.status = p_status)), '[]');
+end $$;
+
+create or replace function ticket_update(p_id bigint, p_status text, p_note text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); t service_tickets; i installations;
+begin
+  select * into t from service_tickets where id = p_id for update;
+  select * into i from installations where id = t.installation_id;
+  if not (can(u, 'manage') or i.sales_id is not distinct from u.id) then raise exception 'not_found'; end if;
+  if p_status = 'solved' then
+    if not can(u, 'manage') then raise exception 'not_allowed:solve' using errcode = '42501'; end if;
+    if coalesce(trim(p_note), '') = '' then raise exception 'solution_required'; end if;
+    update service_tickets set status = 'solved', solved_by = u.id, solved_at = now(), solution = trim(p_note) where id = p_id;
+    perform notify(mgmt_ids() || i.sales_id, 'ticket_solved', 'اتحل طلب الصيانة ' || t.code, u.name || ': ' || p_note, 'ticket', p_id);
+  elsif p_status = 'following' then
+    update service_tickets set status = 'following', seen_by = coalesce(seen_by, u.id), seen_at = coalesce(seen_at, now()) where id = p_id;
+  end if;
+  if coalesce(trim(p_note), '') <> '' and p_status <> 'solved' then insert into ticket_notes (ticket_id, body, by_user) values (p_id, trim(p_note), u.id); end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Run once a day (pg_cron on the server): every request still open reminds the people following it.
+create or replace function remind_open_tickets() returns int language plpgsql security definer set search_path = public as $$
+declare n int := 0; r record;
+begin
+  for r in select t.*, i.sales_id, i.code icode from service_tickets t join installations i on i.id = t.installation_id where t.status <> 'solved' loop
+    perform notify(mgmt_ids() || r.sales_id, 'ticket_reminder', 'لسه مفتوح: طلب صيانة ' || r.code, r.icode, 'ticket', r.id); n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- ───────────── Seven Partners ─────────────
+-- The rate is the best of the member's level and the stage the cycle reached. It applies to the whole cycle,
+-- so reaching a higher stage lifts every unpaid job in it, not only the new one.
+create or replace function loyalty_state(p_engineer bigint) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare e engineers; s jsonb; cyc loyalty_cycles; base numeric := 0; dev int := 0; tier_rate numeric; st jsonb; rate numeric; nxt jsonb;
+  pv numeric; pts numeric; pend payout_requests; lifetime jsonb;
+begin
+  select * into e from engineers where id = p_engineer;
+  s := coalesce((select value from settings where key = 'loyalty'), '{}');
+  select * into cyc from loyalty_cycles where engineer_id = p_engineer and closed_at is null;
+  if cyc.id is not null then select coalesce(sum(base_amount), 0), coalesce(sum(devices), 0) into base, dev from loyalty_entries where cycle_id = cyc.id; end if;
+  tier_rate := coalesce((s->'tiers'->e.tier->>'start_rate')::numeric, 0);
+  select x into st from jsonb_array_elements(coalesce(s->'stages', '[]')) x where (x->>'min_devices')::int <= dev order by (x->>'min_devices')::int desc limit 1;
+  rate := greatest(tier_rate, coalesce((st->>'rate')::numeric, 0));
+  -- the next stage worth showing is the next one that actually raises this member's rate
+  select x into nxt from jsonb_array_elements(coalesce(s->'stages', '[]')) x
+    where (x->>'min_devices')::int > dev and (x->>'rate')::numeric > rate order by (x->>'min_devices')::int limit 1;
+  pv := coalesce((s->>'point_value_egp')::numeric, 1);
+  pts := round(base * rate, 2);
+  select * into pend from payout_requests where engineer_id = p_engineer and status in ('requested', 'confirmed') order by id desc limit 1;
+  select jsonb_build_object('jobs', count(*), 'devices', coalesce(sum(devices), 0), 'paid', (select coalesce(sum(amount), 0) from payout_requests where engineer_id = p_engineer and status = 'paid'))
+    into lifetime from loyalty_entries where engineer_id = p_engineer;
+  return jsonb_build_object('cycle_id', cyc.id, 'base', base, 'devices', dev, 'rate', rate, 'points', pts, 'value', round(pts * pv, 2),
+    'point_value', pv, 'tier', e.tier, 'tier_label', coalesce(s->'tiers'->e.tier->>'label', e.tier), 'demo', coalesce((s->>'demo')::boolean, false),
+    'next', case when nxt is null then null else jsonb_build_object('min_devices', (nxt->>'min_devices')::int, 'rate', greatest(tier_rate, (nxt->>'rate')::numeric),
+      'devices_left', (nxt->>'min_devices')::int - dev, 'points', round(base * greatest(tier_rate, (nxt->>'rate')::numeric), 2),
+      'value', round(round(base * greatest(tier_rate, (nxt->>'rate')::numeric), 2) * pv, 2)) end,
+    'pending_payout', case when pend.id is null then null else jsonb_build_object('id', pend.id, 'status', pend.status, 'at', pend.requested_at) end,
+    'lifetime', lifetime);
+end $$;
+
+create or replace function engineer_view(e engineers, p_full boolean) returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', e.id, 'name', e.name, 'phone', e.phone, 'company', e.company, 'tier', e.tier, 'notes', case when p_full then e.notes end,
+    'member_no', 'SP-' || lpad(e.id::text, 4, '0'), 'joined_at', e.joined_at, 'has_pin', e.pin_hash is not null,
+    'state', loyalty_state(e.id),
+    'projects', (select coalesce(jsonb_agg(jsonb_build_object('id', case when p_full then i.id end, 'code', i.code, 'customer', i.customer_name, 'date', i.scheduled_date, 'devices', i.devices_count,
+        'status', i.status, 'collected', i.collected_at is not null, 'counted', le.id is not null,
+        'warranty', (select jsonb_build_object('status', w.status, 'ends_on', w.ends_on) from warranties w where w.installation_id = i.id)) order by i.scheduled_date desc), '[]')
+      from installations i left join loyalty_entries le on le.installation_id = i.id where i.engineer_id = e.id and i.status <> 'cancelled'),
+    'payouts', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'status', p.status, 'points', p.points, 'amount', p.amount, 'source', p.source,
+        'requested_at', p.requested_at, 'paid_at', p.paid_at) order by p.id desc), '[]') from payout_requests p where p.engineer_id = e.id))
+$$;
+
+create or replace function engineers_list(p_q text default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('sell'); q text := norm_phone(p_q);
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', e.id, 'name', e.name, 'phone', e.phone, 'company', e.company, 'tier', e.tier,
+      'member_no', 'SP-' || lpad(e.id::text, 4, '0'),
+      'projects', (select count(*) from installations i where i.engineer_id = e.id and i.status <> 'cancelled'),
+      'value', case when can(u, 'manage') then (loyalty_state(e.id)->>'value')::numeric end) order by e.name)
+    from engineers e where e.active and (coalesce(p_q, '') = '' or e.phone like '%' || q || '%' or e.name ilike '%' || p_q || '%')), '[]');
+end $$;
+
+create or replace function engineer_get(p_id bigint) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('manage'); e engineers;
+begin
+  select * into e from engineers where id = p_id;
+  if not found then raise exception 'not_found'; end if;
+  return engineer_view(e, true);
+end $$;
+
+create or replace function engineer_save(p_id bigint, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sell'); ph text := norm_phone(p->>'phone'); e engineers;
+begin
+  if coalesce(trim(p->>'name'), '') = '' or length(ph) < 8 then raise exception 'name_phone_required'; end if;
+  if p_id is null then
+    if exists (select 1 from engineers where phone = ph) then raise exception 'phone_exists'; end if;
+    insert into engineers (name, phone, company, notes, created_by, tier) values (trim(p->>'name'), ph, p->>'company', p->>'notes', u.id,
+      case when can(u, 'manage') then coalesce(nullif(p->>'tier', ''), 'member') else 'member' end) returning * into e;
+    insert into loyalty_cycles (engineer_id) values (e.id);
+    perform notify(mgmt_ids(), 'engineer_new', 'عضو جديد في Seven Partners', e.name || '، ' || e.phone, 'engineer', e.id);
+  else
+    perform must('manage');
+    update engineers set name = trim(p->>'name'), phone = ph, company = p->>'company', notes = p->>'notes',
+      tier = coalesce(nullif(p->>'tier', ''), tier) where id = p_id returning * into e;
+    if not found then raise exception 'not_found'; end if;
+  end if;
+  return jsonb_build_object('id', e.id, 'name', e.name);
+end $$;
+
+create or replace function engineer_new_pin(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); e engineers; pin text := new_code(); tk text := new_token();
+begin
+  update engineers set pin_hash = hash_code(tk, pin), token = tk where id = p_id returning * into e;
+  if not found then raise exception 'not_found'; end if;
+  return jsonb_build_object('pin', pin, 'token', tk, 'name', e.name, 'phone', e.phone, 'member_no', 'SP-' || lpad(e.id::text, 4, '0'));
+end $$;
+
+create or replace function installation_link_engineer(p_id bigint, p_engineer bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); i installations;
+begin
+  select * into i from installations where id = p_id for update;
+  if exists (select 1 from loyalty_entries where installation_id = p_id) and coalesce(i.engineer_id, 0) <> coalesce(p_engineer, 0) then
+    raise exception 'already_counted';  -- changing who earned a counted job needs a correction, not an edit
+  end if;
+  update installations set engineer_id = p_engineer where id = p_id;
+  perform log_event(p_id, 'engineer_linked', jsonb_build_object('engineer', p_engineer));
+  perform loyalty_count(p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function partner_login(p_phone text, p_pin text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare ph text := norm_phone(p_phone); e engineers; fails int;
+begin
+  select count(*) into fails from care_attempts where phone = 'P' || ph and not ok and at > now() - interval '15 minutes';
+  if fails >= 5 then raise exception 'too_many_tries'; end if;
+  select * into e from engineers where phone = ph and active and pin_hash = hash_code(token, trim(coalesce(p_pin, '')));
+  insert into care_attempts (phone, ok) values ('P' || ph, e.id is not null);
+  if e.id is null then raise exception 'wrong_code'; end if;
+  return jsonb_build_object('token', e.token);
+end $$;
+
+create or replace function partner_view(p_token text) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare e engineers;
+begin
+  select * into e from engineers where token = p_token and active and pin_hash is not null;
+  if not found then raise exception 'not_found'; end if;
+  return engineer_view(e, false);
+end $$;
+
+create or replace function payout_open(e engineers, p_source text, p_by uuid, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare st jsonb := loyalty_state(e.id); r payout_requests;
+begin
+  if st->'pending_payout' is not null and st->'pending_payout' <> 'null'::jsonb then raise exception 'payout_pending'; end if;
+  if coalesce((st->>'points')::numeric, 0) <= 0 then raise exception 'nothing_to_pay'; end if;
+  insert into payout_requests (engineer_id, cycle_id, source, requested_by, consent_note) values (e.id, (st->>'cycle_id')::bigint, p_source, p_by, p_note) returning * into r;
+  perform notify(mgmt_ids(), 'payout', 'طلب صرف مكافآت ' || e.name, money_txt((st->>'value')::numeric) || ' جنيه' ||
+    case when p_source = 'admin' then '، أُدخل بالنيابة' else '، من البوابة' end, 'engineer', e.id);
+  return jsonb_build_object('id', r.id, 'state', st);
+end $$;
+
+create or replace function partner_payout_request(p_token text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare e engineers;
+begin
+  select * into e from engineers where token = p_token and active and pin_hash is not null;
+  if not found then raise exception 'not_found'; end if;
+  return payout_open(e, 'portal', null, null);
+end $$;
+
+create or replace function payout_request_admin(p_engineer bigint, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); e engineers;
+begin
+  if coalesce(trim(p_note), '') = '' then raise exception 'consent_required'; end if;
+  select * into e from engineers where id = p_engineer;
+  return payout_open(e, 'admin', u.id, p_note);
+end $$;
+
+-- Confirming fixes the amount and the cut-off: jobs collected later go to the next cycle, nothing is lost or paid twice.
+create or replace function payout_confirm(p_id bigint, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); r payout_requests; st jsonb;
+begin
+  select * into r from payout_requests where id = p_id for update;
+  if r.status <> 'requested' then raise exception 'bad_state'; end if;
+  if coalesce(trim(p_note), '') = '' then raise exception 'consent_required'; end if;
+  st := loyalty_state(r.engineer_id);
+  update payout_requests set status = 'confirmed', points = (st->>'points')::numeric, amount = (st->>'value')::numeric, cutoff = now(),
+    confirmed_by = u.id, confirmed_at = now(), consent_note = concat_ws(' / ', consent_note, p_note) where id = p_id;
+  return jsonb_build_object('ok', true, 'amount', st->'value');
+end $$;
+
+create or replace function payout_pay(p_id bigint, p_account bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); r payout_requests; a cash_accounts; newc bigint; e engineers;
+begin
+  select * into r from payout_requests where id = p_id for update;
+  if r.status <> 'confirmed' then raise exception 'confirm_first'; end if;
+  select * into a from cash_accounts where id = p_account and active and kind = 'operating';
+  if not found or a.holder_id is distinct from u.id then raise exception 'not_your_account' using errcode = '42501'; end if;
+  select * into e from engineers where id = r.engineer_id;
+  -- one open cycle per engineer: close the paid one first, then open the next and move in anything collected after the cut-off
+  update loyalty_cycles set closed_at = now() where id = r.cycle_id;
+  insert into loyalty_cycles (engineer_id, opened_at) values (r.engineer_id, r.cutoff) returning id into newc;
+  update loyalty_entries set cycle_id = newc where cycle_id = r.cycle_id and at > r.cutoff;
+  update payout_requests set status = 'paid', paid_by = u.id, paid_at = now(), account_id = p_account where id = p_id;
+  -- recorded as an expense linked to the engineer (25_finance_logic.sql), so it shows with the other spending
+  perform expense_write(u, p_account, r.amount, 'كاش باك مهندسين', 'مكافآت Seven Partners — ' || e.name, cairo_today(), 'engineer', e.id, null, 'cashback', false);
+  perform notify(mgmt_ids(), 'payout_paid', 'اتصرفت مكافآت ' || e.name, money_txt(r.amount) || ' جنيه من ' || a.label || '، ' || u.name, 'engineer', e.id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function payout_reject(p_id bigint, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage');
+begin
+  update payout_requests set status = 'rejected', consent_note = concat_ws(' / ', consent_note, p_note), confirmed_by = u.id, confirmed_at = now()
+  where id = p_id and status in ('requested', 'confirmed');
+  if not found then raise exception 'bad_state'; end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function payouts_list(p_status text default 'open') returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('manage');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'engineer', e.name, 'engineer_id', e.id, 'phone', e.phone, 'status', p.status, 'source', p.source,
+      'amount', coalesce(p.amount, (loyalty_state(e.id)->>'value')::numeric), 'points', coalesce(p.points, (loyalty_state(e.id)->>'points')::numeric),
+      'requested_at', p.requested_at, 'by', a.name, 'note', p.consent_note) order by p.id desc)
+    from payout_requests p join engineers e on e.id = p.engineer_id left join app_users a on a.id = p.requested_by
+    where p_status = 'all' or (p_status = 'open' and p.status in ('requested', 'confirmed'))), '[]');
+end $$;
+
+-- ───────────── accounts, dashboard, notifications, settings ─────────────
+create or replace function accounts_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'label', a.label, 'method', a.method, 'kind', a.kind, 'holder', h.name, 'holder_id', a.holder_id,
+      'holder_key', h.partner_key, 'mine', a.holder_id = u.id,
+      'balance', (select coalesce(sum(amount), 0) from cash_movements m where m.account_id = a.id)) order by a.kind, h.name, a.id)
+    from cash_accounts a left join app_users h on h.id = a.holder_id where a.active), '[]');
+end $$;
+
+create or replace function my_accounts() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('collect');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'label', a.label, 'method', a.method) order by a.id)
+    from cash_accounts a where a.holder_id = u.id and a.active and a.kind = 'operating'), '[]');
+end $$;
+
+create or replace function dashboard(p_from date default null, p_to date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := me(); f date := coalesce(p_from, date_trunc('month', cairo_today())::date); t date := coalesce(p_to, cairo_today());
+  sales jsonb; cash jsonb; mine boolean := not can(u, 'manage');
+begin
+  select jsonb_build_object('amount', coalesce(sum((inst_money(i.id)->>'paid')::numeric), 0), 'count', count(*))
+    into sales from installations i where i.collected_at is not null and (i.collected_at at time zone 'Africa/Cairo')::date between f and t and (not mine or i.sales_id is not distinct from u.id);
+  if can(u, 'see_money') then
+    select jsonb_build_object(
+      'operating', coalesce(sum(b.bal) filter (where b.kind = 'operating'), 0),
+      'reserve', coalesce(sum(b.bal) filter (where b.kind = 'reserve'), 0),
+      'holders', (select coalesce(jsonb_agg(x order by x->>'name'), '[]') from (select jsonb_build_object('name', h.name, 'key', h.partner_key,
+          'total', sum(b2.bal)) x from (select a.holder_id, (select coalesce(sum(amount), 0) from cash_movements m where m.account_id = a.id) bal
+          from cash_accounts a where a.active and a.kind = 'operating') b2 join app_users h on h.id = b2.holder_id group by h.name, h.partner_key) q))
+    into cash from (select a.kind, (select coalesce(sum(amount), 0) from cash_movements m where m.account_id = a.id) bal from cash_accounts a where a.active) b;
+  end if;
+  return jsonb_build_object('from', f, 'to', t, 'sales', sales, 'cash', cash,
+    'installations', (select jsonb_build_object(
+        'today', count(*) filter (where scheduled_date = cairo_today() and status not in ('cancelled')),
+        'missing', count(*) filter (where cardinality(inst_missing(i)) > 0 and status not in ('cancelled', 'installed') and collected_at is null),
+        'to_collect', count(*) filter (where status = 'installed' and collected_at is null),
+        'to_activate', count(*) filter (where collected_at is not null and not exists (select 1 from warranties w where w.installation_id = i.id)))
+      from installations i where not mine or i.sales_id is not distinct from u.id),
+    'warranties', (select jsonb_build_object('active', count(*) filter (where w.status = 'active'), 'suspended', count(*) filter (where w.status = 'suspended'),
+        'no_collection', count(*) filter (where w.owner_exception and i.collected_at is null))
+      from warranties w join installations i on i.id = w.installation_id where not mine or i.sales_id is not distinct from u.id),
+    'tickets', (select jsonb_build_object('open', count(*) filter (where t2.status <> 'solved'), 'solved', count(*) filter (where t2.status = 'solved'))
+      from service_tickets t2 join installations i on i.id = t2.installation_id where not mine or i.sales_id is not distinct from u.id),
+    'payouts', case when can(u, 'manage') then (select count(*) from payout_requests where status in ('requested', 'confirmed')) end,
+    'finance', case when can(u, 'see_money') then finance_summary(f, t, u) end,
+    'money_todo', case when can(u, 'see_money') then money_todo(u) end,
+    'recent', (select coalesce(jsonb_agg(x), '[]') from (select jsonb_build_object('title', n.title, 'body', n.body, 'kind', n.kind, 'at', n.at, 'ref_type', n.ref_type, 'ref_id', n.ref_id) x
+      from notifications n where n.user_id = u.id order by n.at desc limit 8) q));
+end $$;
+
+create or replace function notifications_list(p_limit int default 60) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := me();
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', n.id, 'kind', n.kind, 'title', n.title, 'body', n.body, 'at', n.at, 'read', n.read_at is not null,
+    'ref_type', n.ref_type, 'ref_id', n.ref_id) order by n.at desc) from (select * from notifications where user_id = u.id order by at desc limit p_limit) n), '[]');
+end $$;
+
+create or replace function notifications_read() returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me();
+begin
+  update notifications set read_at = now() where user_id = u.id and read_at is null;
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function settings_get() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('manage');
+begin
+  return coalesce((select jsonb_object_agg(key, value) from settings), '{}');
+end $$;
+
+create or replace function settings_set(p_key text, p_value jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  insert into settings (key, value, updated_by) values (p_key, p_value, u.id) on conflict (key) do update set value = excluded.value, updated_by = u.id, updated_at = now();
+  insert into audit_log (actor, action, table_name, record_id, new) values (u.id, 'settings_set', 'settings', p_key, p_value);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function users_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('sell');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'role', role, 'key', partner_key) order by role, name) from app_users where active), '[]');
+end $$;
+
+-- ───────────── the team on the real server ─────────────
+-- A new person signs up with email and password, then asks to join. The owner approves and gives the role.
+-- The very first owner is recognised by the email written in settings during setup.
+create or replace function my_status() returns text language sql stable security definer set search_path = public as $$
+  select case when auth.uid() is null then 'none'
+    else coalesce((select case when active then 'active' else 'pending' end from app_users where id = auth.uid()), 'none') end
+$$;
+
+create or replace function staff_join(p_name text, p_phone text) returns text language plpgsql security definer set search_path = public as $$
+declare em text; owner_em text; first_owner boolean;
+begin
+  if auth.uid() is null then raise exception 'not_signed_in'; end if;
+  if exists (select 1 from app_users where id = auth.uid()) then return my_status(); end if;
+  if coalesce(trim(p_name), '') = '' then raise exception 'name_phone_required'; end if;
+  select email into em from auth.users where id = auth.uid();
+  owner_em := (select value #>> '{}' from settings where key = 'owner_email');
+  first_owner := not exists (select 1 from app_users where role = 'owner') and lower(coalesce(em, '')) = lower(coalesce(owner_em, '-'));
+  insert into app_users (id, name, phone, role, partner_key, active)
+  values (auth.uid(), trim(p_name), norm_phone(p_phone), case when first_owner then 'owner' else 'sales' end,
+    case when first_owner then 'abdelrahman' end, first_owner);
+  if not first_owner then
+    perform notify(key_ids(array['owner']), 'team_join', 'طلب انضمام للفريق', trim(p_name) || ' — ' || coalesce(em, ''), 'team', null);
+  end if;
+  return my_status();
+end $$;
+
+create or replace function team_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'phone', a.phone, 'role', a.role, 'key', a.partner_key,
+      'active', a.active, 'email', (select email from auth.users x where x.id = a.id), 'me', a.id = u.id) order by a.active, a.role, a.name) from app_users a), '[]');
+end $$;
+
+create or replace function team_set(p_id uuid, p_role text, p_key text, p_active boolean) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); k text := nullif(p_key, '');
+begin
+  if p_id = u.id then raise exception 'not_allowed:self'; end if;
+  if p_role not in ('partner', 'sales') then raise exception 'bad_state'; end if;
+  if p_role = 'partner' and k is null then raise exception 'bad_state'; end if;
+  if p_role = 'sales' then k := null; end if;
+  if k is not null and exists (select 1 from app_users where partner_key = k and id <> p_id and active) then raise exception 'key_taken'; end if;
+  update app_users set role = p_role, partner_key = k, active = p_active where id = p_id;
+  if not found then raise exception 'not_found'; end if;
+  -- Mohamed and Ibrahim hold custody: give them their cash and InstaPay accounts the first time
+  if p_active and k in ('mohamed', 'ibrahim') and not exists (select 1 from cash_accounts where holder_id = p_id) then
+    insert into cash_accounts (holder_id, method, label, kind) select p_id, m, (select name from app_users where id = p_id) || ' ' || l, 'operating'
+    from (values ('cash', 'كاش'), ('instapay', 'InstaPay')) v(m, l);
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── history that cannot be silently changed ─────────────
+create or replace function audit_trigger() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into audit_log (actor, action, table_name, record_id, old, new)
+  values (auth.uid(), lower(tg_op), tg_table_name, coalesce(to_jsonb(new)->>'id', to_jsonb(old)->>'id'),
+    case when tg_op <> 'INSERT' then to_jsonb(old) - 'code_hash' - 'pin_hash' end, case when tg_op <> 'DELETE' then to_jsonb(new) - 'code_hash' - 'pin_hash' end);
+  return coalesce(new, old);
+end $$;
+do $$ declare t text; begin
+  foreach t in array array['installations', 'collections', 'discounts', 'cash_movements', 'warranties', 'service_tickets', 'engineers', 'loyalty_entries', 'payout_requests', 'cash_accounts', 'app_users'] loop
+    execute format('create trigger audit_%1$s after insert or update or delete on %1$I for each row execute function audit_trigger()', t);
+  end loop;
+end $$;
+-- Money and history are never deleted; corrections are new entries.
+create or replace function no_delete() returns trigger language plpgsql as $$ begin raise exception 'delete_not_allowed'; end $$;
+do $$ declare t text; begin
+  foreach t in array array['collections', 'cash_movements', 'discounts', 'installations', 'warranties', 'loyalty_entries', 'payout_requests', 'audit_log', 'installation_events'] loop
+    execute format('create trigger keep_%1$s before delete on %1$I for each row execute function no_delete()', t);
+  end loop;
+end $$;
+
+
+-- ===== 25_finance_logic.sql =====
+-- Seven Air: the rules of the accounts side. Same idea as 20_logic.sql: every change goes through a
+-- function that checks who is asking, moves money only through cash_movements, and never deletes.
+
+-- ───────────── shared helpers ─────────────
+create or replace function setting(p_key text, p_default jsonb default '{}') returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce((select value from settings where key = p_key), p_default)
+$$;
+create or replace function acc_balance(p_id bigint) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce(sum(amount), 0) from cash_movements where account_id = p_id
+$$;
+create or replace function reserve_account() returns bigint language sql stable security definer set search_path = public as $$
+  select id from cash_accounts where kind = 'reserve' and active order by id limit 1
+$$;
+-- Money can only leave or enter custody through an account the person holds.
+create or replace function my_account(u app_users, p_account bigint) returns cash_accounts language plpgsql stable security definer set search_path = public as $$
+declare a cash_accounts;
+begin
+  select * into a from cash_accounts where id = p_account and active and kind = 'operating';
+  if not found or a.holder_id is distinct from u.id then raise exception 'not_your_account' using errcode = '42501'; end if;
+  return a;
+end $$;
+create or replace function partner_ids() returns uuid[] language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(id), '{}') from app_users where active and role in ('owner', 'partner') and partner_key is not null
+$$;
+create or replace function partner_name(p_key text) returns text language sql stable security definer set search_path = public as $$
+  select coalesce((select name from app_users where partner_key = p_key and active order by role = 'owner' desc limit 1),
+    case p_key when 'abdelrahman' then 'مانا' when 'mohamed' then 'محمد' when 'ibrahim' then 'إبراهيم' when 'youssef' then 'يوسف' end)
+$$;
+create or replace function week_start_of(d date) returns date language sql immutable as $$
+  select d - ((extract(dow from d)::int + 2) % 7)       -- the Friday on or before d
+$$;
+create or replace function month_of(d date) returns date language sql immutable as $$ select date_trunc('month', d)::date $$;
+
+-- An expense is a movement out of one account plus a row saying what it was for. All partners hear about it.
+create or replace function expense_insert(p_by uuid, p_account bigint, p_amount numeric, p_category text, p_desc text, p_spent_on date,
+  p_link_type text, p_link_id bigint, p_link_user uuid, p_source text, p_notify boolean) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare mid bigint; eid bigint; a cash_accounts;
+begin
+  if coalesce(p_amount, 0) <= 0 then raise exception 'amount_required'; end if;
+  if coalesce(trim(p_desc), '') = '' then raise exception 'description_required'; end if;
+  select * into a from cash_accounts where id = p_account;
+  insert into cash_movements (account_id, amount, kind, ref_type, note, by_user)
+  values (p_account, -p_amount, case p_source when 'fee' then 'fee' when 'cashback' then 'cashback' else 'expense' end, 'expense', p_desc, p_by)
+  returning id into mid;
+  insert into expenses (account_id, amount, category, description, spent_on, link_type, link_id, link_user, source, movement_id, by_user)
+  values (p_account, p_amount, coalesce(nullif(trim(p_category), ''), 'أخرى'), trim(p_desc), coalesce(p_spent_on, cairo_today()), p_link_type, p_link_id, p_link_user, p_source, mid, p_by)
+  returning id into eid;
+  update cash_movements set ref_id = eid where id = mid;
+  if p_notify then
+    perform notify(partner_ids(), 'expense', 'مصروف ' || money_txt(p_amount) || ' جنيه', trim(p_desc) || ' — ' || (select name from app_users where id = p_by) || ' من ' || a.label, 'expense', eid);
+  end if;
+  return eid;
+end $$;
+create or replace function expense_write(u app_users, p_account bigint, p_amount numeric, p_category text, p_desc text, p_spent_on date,
+  p_link_type text, p_link_id bigint, p_link_user uuid, p_source text, p_notify boolean default true) returns bigint
+language plpgsql security definer set search_path = public as $$
+begin
+  perform my_account(u, p_account);
+  return expense_insert(u.id, p_account, p_amount, p_category, p_desc, p_spent_on, p_link_type, p_link_id, p_link_user, p_source, p_notify);
+end $$;
+
+-- What a movement was, in words, for the account history.
+create or replace function move_desc(m cash_movements) returns text language sql stable security definer set search_path = public as $$
+  select case
+    when m.kind = 'opening' then 'رصيد افتتاحي'
+    when m.ref_type = 'collection' then (select case c.kind when 'deposit' then 'عربون ' when 'refund' then 'رد عربون ' when 'correction' then 'تصحيح تحصيل ' else 'تحصيل ' end
+        || i.code || ' — ' || i.customer_name from collections c join installations i on i.id = c.installation_id where c.id = m.ref_id)
+    when m.ref_type = 'expense' then (select e.description from expenses e where e.id = m.ref_id)
+    when m.ref_type = 'transfer' then (select case when m.amount < 0 then 'تحويل إلى ' || h2.name else 'تحويل من ' || h1.name end
+        from transfers t join cash_accounts a1 on a1.id = t.from_account join cash_accounts a2 on a2.id = t.to_account
+        left join app_users h1 on h1.id = a1.holder_id left join app_users h2 on h2.id = a2.holder_id where t.id = m.ref_id)
+    when m.kind in ('to_reserve', 'from_reserve') then case when m.kind = 'to_reserve' then 'إيداع في الاحتياطي' else 'سحب من الاحتياطي' end
+    when m.ref_type = 'supplier_payment' then (select 'سداد للمورد ' || s.name from supplier_payments p join suppliers s on s.id = p.supplier_id where p.id = m.ref_id)
+    when m.kind in ('partner_draw', 'partner_payout') then coalesce(m.note, '')
+    when m.kind = 'correction' then 'تصحيح معتمد' || coalesce(': ' || m.note, '')
+    when m.kind = 'shortage' then 'عجز في الجرد'
+    when m.kind = 'surplus' then 'فائض في الجرد'
+    else coalesce(m.note, m.kind) end
+$$;
+
+-- ───────────── accounts and balances ─────────────
+create or replace function held_out(p_account bigint) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce(sum(amount + fee), 0) from transfers where from_account = p_account and status = 'pending'
+$$;
+
+create or replace function money_overview() returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('see_money'); inv jsonb := stock_value();
+begin
+  perform dues_refresh();
+  return jsonb_build_object(
+    'holders', (select coalesce(jsonb_agg(x order by x->>'key' desc), '[]') from (
+      select jsonb_build_object('key', h.partner_key, 'name', h.name, 'id', h.id,
+        'total', sum(acc_balance(a.id)), 'held', sum(held_out(a.id)),
+        'accounts', jsonb_agg(jsonb_build_object('id', a.id, 'label', a.label, 'method', a.method, 'balance', acc_balance(a.id), 'held', held_out(a.id)) order by a.id)) x
+      from cash_accounts a join app_users h on h.id = a.holder_id where a.active and a.kind = 'operating' group by h.id, h.partner_key, h.name) q),
+    'operating', (select coalesce(sum(acc_balance(id)), 0) from cash_accounts where active and kind = 'operating'),
+    'reserve', jsonb_build_object('balance', coalesce(acc_balance(reserve_account()), 0), 'location', (select location from cash_accounts where id = reserve_account()),
+       'pending', (select count(*) from reserve_requests where status in ('pending', 'approved'))),
+    'stock', inv,
+    'supplier_debt', (select coalesce(sum(supplier_debt(id)), 0) from suppliers),
+    'to_confirm', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'amount', t.amount, 'from', h.name, 'to_label', a2.label, 'at', t.created_at)), '[]')
+        from transfers t join cash_accounts a1 on a1.id = t.from_account join app_users h on h.id = a1.holder_id join cash_accounts a2 on a2.id = t.to_account
+        where t.status = 'pending' and a2.holder_id = u.id),
+    'votes_needed', (select count(*) from reserve_requests r where r.status = 'pending' and u.partner_key is not null
+        and not exists (select 1 from reserve_votes v where v.request_id = r.id and v.partner_key = u.partner_key)),
+    'to_execute', (select count(*) from reserve_requests r join cash_accounts a on a.id = r.account_id where r.status = 'approved' and a.holder_id = u.id),
+    'corrections', (select count(*) from corrections where status = 'pending'),
+    'supplier_requests', (select count(*) from supplier_pay_requests where (status = 'pending' and can(u, 'owner')) or (status = 'approved' and can(u, 'collect'))),
+    'dues', (select count(*) from obligation_dues d join obligations o on o.id = d.obligation_id where d.status = 'open' and o.status = 'active' and d.due_on <= cairo_today()),
+    'unrecorded', (select count(*) from installations i where i.status = 'installed' and i.collected_at is null and not exists (select 1 from collections c where c.installation_id = i.id)),
+    'deposits', (select count(*) from installations i where i.status <> 'cancelled' and coalesce(i.deposit_claim, 0) > (inst_money(i.id)->>'deposit')::numeric));
+end $$;
+
+create or replace function holder_view(p_key text) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money'); h app_users;
+begin
+  select * into h from app_users where partner_key = p_key and active order by role = 'owner' desc limit 1;
+  if not found then raise exception 'not_found'; end if;
+  return jsonb_build_object('name', h.name, 'key', h.partner_key, 'mine', h.id = u.id,
+    'accounts', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'label', a.label, 'method', a.method, 'balance', acc_balance(a.id), 'held', held_out(a.id),
+        'opening', exists (select 1 from cash_movements m where m.account_id = a.id and m.kind = 'opening')) order by a.id), '[]')
+      from cash_accounts a where a.holder_id = h.id and a.active and a.kind = 'operating'),
+    'moves', (select coalesce(jsonb_agg(x order by (x->>'at') desc, (x->>'id')::bigint desc), '[]') from (
+      select jsonb_build_object('id', m.id, 'amount', m.amount, 'kind', m.kind, 'desc', move_desc(m), 'account', a.label, 'at', m.at, 'by', b.name,
+        'pending_fix', exists (select 1 from corrections c where c.movement_id = m.id and c.status = 'pending')) x
+      from cash_movements m join cash_accounts a on a.id = m.account_id left join app_users b on b.id = m.by_user
+      where a.holder_id = h.id order by m.at desc, m.id desc limit 150) q));
+end $$;
+
+create or replace function account_add(p_key text, p_method text, p_label text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); h uuid; aid bigint;
+begin
+  select id into h from app_users where partner_key = p_key and active and p_key in ('mohamed', 'ibrahim');
+  if h is null then raise exception 'not_found'; end if;
+  if coalesce(trim(p_label), '') = '' then raise exception 'name_required'; end if;
+  insert into cash_accounts (holder_id, method, label, kind) values (h, p_method, trim(p_label), 'operating') returning id into aid;
+  return jsonb_build_object('id', aid);
+end $$;
+
+-- The owner enters each account's opening balance once, after the real count. Changes after that are corrections.
+create or replace function opening_set(p_account bigint, p_amount numeric, p_note text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  if not exists (select 1 from cash_accounts where id = p_account and active) then raise exception 'not_found'; end if;
+  if exists (select 1 from cash_movements where account_id = p_account and kind = 'opening') then raise exception 'opening_exists'; end if;
+  insert into cash_movements (account_id, amount, kind, ref_type, note, by_user) values (p_account, coalesce(p_amount, 0), 'opening', 'opening', p_note, u.id);
+  perform notify(partner_ids(), 'opening', 'رصيد افتتاحي ' || (select label from cash_accounts where id = p_account), money_txt(p_amount) || ' جنيه', 'money', null);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function reserve_location_set(p_text text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  update cash_accounts set location = p_text where id = reserve_account();
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── expenses ─────────────
+create or replace function expense_categories() returns jsonb language sql stable security definer set search_path = public as $$
+  select setting('expense_categories', '["إعلانات", "عربيات وبنزين", "أدوات وعدة", "إيجار", "نت وتليفونات", "ضيافة ومشاريب", "شحن ونقل", "رسوم تحويل", "مرتبات سيلز", "يوميات فنيين", "سلف فنيين", "كاش باك مهندسين", "أخرى"]')
+$$;
+
+create or replace function expense_add(p_account bigint, p_amount numeric, p_category text, p_description text, p_spent_on date default null,
+  p_link_type text default null, p_link_id bigint default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); eid bigint;
+begin
+  eid := expense_write(u, p_account, p_amount, p_category, p_description, coalesce(p_spent_on, cairo_today()), p_link_type, p_link_id, null, 'manual');
+  return jsonb_build_object('id', eid);
+end $$;
+
+-- What an expense amounts to after approved corrections.
+create or replace function expense_effective(e expenses) returns numeric language sql stable security definer set search_path = public as $$
+  select e.amount - coalesce((select sum(f.amount) from corrections c join cash_movements f on f.id = c.fix_movement_id where c.movement_id = e.movement_id and c.status = 'approved'), 0)
+$$;
+
+create or replace function expenses_list(p_from date default null, p_to date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money'); f date := coalesce(p_from, month_of(cairo_today())); t date := coalesce(p_to, cairo_today());
+begin
+  return jsonb_build_object('from', f, 'to', t,
+    'total', (select coalesce(sum(expense_effective(e)), 0) from expenses e where e.spent_on between f and t),
+    'by_category', (select coalesce(jsonb_agg(jsonb_build_object('category', c, 'total', s) order by s desc), '[]') from (
+       select e.category c, sum(expense_effective(e)) s from expenses e where e.spent_on between f and t group by e.category) q),
+    'items', (select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'amount', expense_effective(e), 'category', e.category, 'description', e.description,
+        'spent_on', e.spent_on, 'at', e.at, 'by', b.name, 'account', a.label, 'source', e.source, 'movement_id', e.movement_id) order by e.spent_on desc, e.id desc), '[]')
+      from expenses e join app_users b on b.id = e.by_user join cash_accounts a on a.id = e.account_id where e.spent_on between f and t));
+end $$;
+
+-- ───────────── transfers between custody holders ─────────────
+-- InstaPay: 0.1%, at least 0.50 and at most 20 pounds; each method has its own rule in settings.
+create or replace function transfer_fee(p_method text, p_amount numeric) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce(round(least((r->>'max')::numeric, greatest((r->>'min')::numeric, p_amount * (r->>'pct')::numeric)), 2), 0)
+  from (select setting('transfer_fees', '{"instapay": {"pct": 0.001, "min": 0.5, "max": 20}}')->p_method r) x
+$$;
+
+create or replace function transfer_create(p_from bigint, p_to bigint, p_amount numeric, p_company_fee boolean default true, p_note text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); a1 cash_accounts := my_account(u, p_from); a2 cash_accounts; fee numeric; tid bigint;
+begin
+  select * into a2 from cash_accounts where id = p_to and active and kind = 'operating';
+  if not found or a2.id = a1.id then raise exception 'bad_account'; end if;
+  if coalesce(p_amount, 0) <= 0 then raise exception 'amount_required'; end if;
+  fee := case when p_company_fee then transfer_fee(a1.method, p_amount) else 0 end;
+  insert into transfers (from_account, to_account, amount, fee, note, by_user) values (p_from, p_to, p_amount, fee, nullif(trim(p_note), ''), u.id) returning id into tid;
+  if a2.holder_id = u.id then
+    perform transfer_apply(tid, u.id);       -- between your own accounts there is nobody else to confirm
+  else
+    perform notify(array[a2.holder_id], 'transfer_in', 'تحويل مستني تأكيدك: ' || money_txt(p_amount) || ' جنيه',
+      'من ' || u.name || ' (' || a1.label || ') إلى ' || a2.label || '. اضغط «استلمت» أول ما يوصلك.', 'transfer', tid);
+    perform notify(array[u.id], 'transfer_out', 'التحويل مستني تأكيد ' || (select name from app_users where id = a2.holder_id), money_txt(p_amount) || ' جنيه', 'transfer', tid);
+  end if;
+  return jsonb_build_object('id', tid, 'fee', fee);
+end $$;
+
+-- Confirming moves the money in one go: out of the sender, into the receiver, and the fee as its own expense.
+create or replace function transfer_apply(p_id bigint, p_by uuid) returns void language plpgsql security definer set search_path = public as $$
+declare t transfers;
+begin
+  select * into t from transfers where id = p_id for update;
+  if t.status <> 'pending' then raise exception 'bad_state'; end if;
+  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, by_user) values (t.from_account, -t.amount, 'transfer_out', 'transfer', t.id, p_by);
+  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, by_user) values (t.to_account, t.amount, 'transfer_in', 'transfer', t.id, p_by);
+  if t.fee > 0 then
+    perform expense_insert(t.by_user, t.from_account, t.fee, 'رسوم تحويل', 'رسوم تحويل ' || money_txt(t.amount) || ' جنيه', cairo_today(), 'transfer', t.id, null, 'fee', false);
+  end if;
+  update transfers set status = 'confirmed', confirmed_by = p_by, confirmed_at = now() where id = p_id;
+end $$;
+
+create or replace function transfer_confirm(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); t transfers; a2 cash_accounts;
+begin
+  select * into t from transfers where id = p_id;
+  select * into a2 from cash_accounts where id = t.to_account;
+  if a2.holder_id is distinct from u.id then raise exception 'not_your_account' using errcode = '42501'; end if;
+  perform transfer_apply(p_id, u.id);
+  perform notify(array[t.by_user, u.id], 'transfer_done', 'اتأكد استلام التحويل', money_txt(t.amount) || ' جنيه — ' || u.name || ' استلم', 'transfer', p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function transfer_cancel(p_id bigint, p_reason text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); t transfers;
+begin
+  select * into t from transfers where id = p_id for update;
+  if t.status <> 'pending' then raise exception 'bad_state'; end if;
+  if t.by_user <> u.id and not can(u, 'owner') then raise exception 'not_allowed:cancel' using errcode = '42501'; end if;
+  if coalesce(trim(p_reason), '') = '' then raise exception 'reason_required'; end if;
+  update transfers set status = 'cancelled', note = concat_ws(' / ', note, 'اتلغى: ' || p_reason) where id = p_id;
+  perform notify(array[t.by_user, (select holder_id from cash_accounts where id = t.to_account)], 'transfer_cancel', 'اتلغى تحويل ' || money_txt(t.amount) || ' جنيه', p_reason, 'transfer', p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function transfers_list(p_status text default 'all') returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'amount', t.amount, 'fee', t.fee, 'note', t.note, 'status', t.status,
+      'from', h1.name, 'from_label', a1.label, 'to', h2.name, 'to_label', a2.label, 'at', t.created_at, 'confirmed_at', t.confirmed_at,
+      'can_confirm', t.status = 'pending' and a2.holder_id = u.id, 'can_cancel', t.status = 'pending' and (t.by_user = u.id or can(u, 'owner')))
+      order by t.status <> 'pending', t.created_at desc)
+    from transfers t join cash_accounts a1 on a1.id = t.from_account join cash_accounts a2 on a2.id = t.to_account
+    join app_users h1 on h1.id = a1.holder_id join app_users h2 on h2.id = a2.holder_id
+    where p_status = 'all' or t.status = p_status), '[]');
+end $$;
+
+-- ───────────── the reserve: nothing moves without all four partners ─────────────
+create or replace function reserve_request_create(p_kind text, p_amount numeric, p_reason text, p_account bigint, p_week bigint default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); rid bigint;
+begin
+  if p_kind not in ('deposit', 'withdraw') then raise exception 'bad_state'; end if;
+  if coalesce(p_amount, 0) <= 0 then raise exception 'amount_required'; end if;
+  if coalesce(trim(p_reason), '') = '' then raise exception 'reason_required'; end if;
+  if not exists (select 1 from cash_accounts where id = p_account and active and kind = 'operating') then raise exception 'bad_account'; end if;
+  insert into reserve_requests (kind, amount, reason, account_id, requested_by, week_id) values (p_kind, p_amount, trim(p_reason), p_account, u.id, p_week) returning id into rid;
+  perform notify(partner_ids(), 'reserve', case p_kind when 'deposit' then 'طلب إيداع في الاحتياطي ' else 'طلب سحب من الاحتياطي ' end || money_txt(p_amount) || ' جنيه',
+    trim(p_reason) || ' — محتاج موافقة الأربعة', 'reserve', rid);
+  return jsonb_build_object('id', rid);
+end $$;
+
+create or replace function reserve_vote(p_id bigint, p_approve boolean, p_note text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('partner'); r reserve_requests; n int;
+begin
+  select * into r from reserve_requests where id = p_id for update;
+  if r.status <> 'pending' then raise exception 'bad_state'; end if;
+  if exists (select 1 from reserve_votes where request_id = p_id and partner_key = u.partner_key) then raise exception 'already_voted'; end if;
+  insert into reserve_votes (request_id, partner_key, approve, note, by_user) values (p_id, u.partner_key, p_approve, p_note, u.id);
+  if not p_approve then
+    update reserve_requests set status = 'rejected' where id = p_id;
+    perform notify(partner_ids(), 'reserve', 'اترفض طلب الاحتياطي', u.name || ' رفض' || coalesce(': ' || p_note, ''), 'reserve', p_id);
+  else
+    select count(*) into n from reserve_votes where request_id = p_id and approve;
+    if n = 4 then
+      update reserve_requests set status = 'approved' where id = p_id;
+      perform notify(partner_ids(), 'reserve', 'الأربعة وافقوا على طلب الاحتياطي', money_txt(r.amount) || ' جنيه — مستني التنفيذ', 'reserve', p_id);
+    else
+      perform notify(partner_ids(), 'reserve', u.name || ' وافق على طلب الاحتياطي', n || '/4', 'reserve', p_id);
+    end if;
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- After 4/4 the holder of the account does it for real: hands the money in, or confirms he received it.
+create or replace function reserve_execute(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); r reserve_requests; a cash_accounts; res bigint := reserve_account();
+begin
+  select * into r from reserve_requests where id = p_id for update;
+  if r.status <> 'approved' then raise exception 'bad_state'; end if;
+  a := my_account(u, r.account_id);
+  if r.kind = 'deposit' then
+    insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (a.id, -r.amount, 'to_reserve', 'reserve', r.id, r.reason, u.id),
+      (res, r.amount, 'to_reserve', 'reserve', r.id, r.reason, u.id);
+  else
+    insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (res, -r.amount, 'from_reserve', 'reserve', r.id, r.reason, u.id),
+      (a.id, r.amount, 'from_reserve', 'reserve', r.id, r.reason, u.id);
+  end if;
+  update reserve_requests set status = 'executed', executed_by = u.id, executed_at = now() where id = p_id;
+  perform notify(partner_ids(), 'reserve', 'اتنفذ طلب الاحتياطي', money_txt(r.amount) || ' جنيه — ' || u.name, 'reserve', p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function reserve_view() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money'); res bigint := reserve_account();
+begin
+  return jsonb_build_object('balance', coalesce(acc_balance(res), 0), 'location', (select location from cash_accounts where id = res),
+    'requests', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'kind', r.kind, 'amount', r.amount, 'reason', r.reason, 'status', r.status,
+        'account', a.label, 'holder', h.name, 'at', r.created_at, 'executed_at', r.executed_at,
+        'votes', (select coalesce(jsonb_object_agg(v.partner_key, v.approve), '{}') from reserve_votes v where v.request_id = r.id),
+        'approvals', (select count(*) from reserve_votes v where v.request_id = r.id and v.approve),
+        'my_vote', (select v.approve from reserve_votes v where v.request_id = r.id and v.partner_key = u.partner_key),
+        'can_vote', r.status = 'pending' and can(u, 'partner') and not exists (select 1 from reserve_votes v where v.request_id = r.id and v.partner_key = u.partner_key),
+        'can_execute', r.status = 'approved' and a.holder_id = u.id) order by r.status not in ('pending', 'approved'), r.created_at desc), '[]')
+      from reserve_requests r join cash_accounts a on a.id = r.account_id left join app_users h on h.id = a.holder_id),
+    'partners', (select jsonb_agg(jsonb_build_object('key', k, 'name', partner_name(k))) from unnest(array['abdelrahman', 'mohamed', 'ibrahim', 'youssef']) k));
+end $$;
+
+-- ───────────── corrections ─────────────
+create or replace function move_effective(p_movement bigint) returns numeric language sql stable security definer set search_path = public as $$
+  select m.amount + coalesce((select sum(f.amount) from corrections c join cash_movements f on f.id = c.fix_movement_id where c.movement_id = m.id and c.status = 'approved'), 0)
+  from cash_movements m where m.id = p_movement
+$$;
+
+create or replace function correction_apply(p_id bigint, p_by uuid) returns void language plpgsql security definer set search_path = public as $$
+declare c corrections; m cash_movements; diff numeric; fid bigint; col collections;
+begin
+  select * into c from corrections where id = p_id for update;
+  select * into m from cash_movements where id = c.movement_id;
+  diff := c.new_amount - move_effective(m.id);
+  if diff = 0 then raise exception 'bad_amount'; end if;
+  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (m.account_id, diff, 'correction', 'correction', c.id, c.reason, p_by) returning id into fid;
+  -- a corrected collection also changes what the customer has paid
+  if m.ref_type = 'collection' then
+    select * into col from collections where id = m.ref_id;
+    insert into collections (installation_id, kind, amount, account_id, reference, by_user) values (col.installation_id, 'correction', diff, m.account_id, 'تصحيح #' || c.id, p_by);
+  end if;
+  update corrections set status = 'approved', decided_by = p_by, decided_at = now(), fix_movement_id = fid where id = p_id;
+end $$;
+
+-- Anyone in management can ask to fix an amount; only the owner approves. The owner's own fix applies at once.
+create or replace function correction_request(p_movement bigint, p_new_amount numeric, p_reason text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('see_money'); m cash_movements; old numeric; new_signed numeric; cid bigint;
+begin
+  select * into m from cash_movements where id = p_movement;
+  if not found then raise exception 'not_found'; end if;
+  if coalesce(trim(p_reason), '') = '' then raise exception 'reason_required'; end if;
+  if p_new_amount is null or p_new_amount < 0 then raise exception 'bad_amount'; end if;
+  if exists (select 1 from corrections where movement_id = p_movement and status = 'pending') then raise exception 'already_pending'; end if;
+  old := move_effective(p_movement);
+  new_signed := case when old < 0 then -p_new_amount else p_new_amount end;
+  insert into corrections (movement_id, old_amount, new_amount, reason, requested_by) values (p_movement, old, new_signed, trim(p_reason), u.id) returning id into cid;
+  if can(u, 'owner') then
+    perform correction_apply(cid, u.id);
+    perform notify(partner_ids(), 'correction', 'تصحيح مالي من المالك', move_desc(m) || ': ' || money_txt(abs(old)) || ' ← ' || money_txt(p_new_amount) || ' — ' || p_reason, 'correction', cid);
+  else
+    perform notify(partner_ids(), 'correction', 'طلب تعديل مبلغ', u.name || ': ' || move_desc(m) || ' ' || money_txt(abs(old)) || ' ← ' || money_txt(p_new_amount) || ' — ' || p_reason, 'correction', cid);
+  end if;
+  return jsonb_build_object('id', cid, 'applied', can(u, 'owner'));
+end $$;
+
+create or replace function correction_decide(p_id bigint, p_approve boolean) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); c corrections;
+begin
+  select * into c from corrections where id = p_id for update;
+  if c.status <> 'pending' then raise exception 'already_decided'; end if;
+  if p_approve then perform correction_apply(p_id, u.id);
+  else update corrections set status = 'rejected', decided_by = u.id, decided_at = now() where id = p_id; end if;
+  perform notify(partner_ids(), 'correction', case when p_approve then 'اتوافق على طلب التعديل' else 'اترفض طلب التعديل' end,
+    money_txt(abs(c.old_amount)) || ' ← ' || money_txt(abs(c.new_amount)), 'correction', p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function corrections_list(p_status text default 'pending') returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', c.id, 'status', c.status, 'old', abs(c.old_amount), 'new', abs(c.new_amount), 'reason', c.reason,
+      'what', move_desc(m), 'account', a.label, 'by', b.name, 'at', c.created_at, 'decided_by', d.name, 'decided_at', c.decided_at) order by c.created_at desc)
+    from corrections c join cash_movements m on m.id = c.movement_id join cash_accounts a on a.id = m.account_id
+    join app_users b on b.id = c.requested_by left join app_users d on d.id = c.decided_by
+    where p_status = 'all' or c.status = p_status), '[]');
+end $$;
+
+-- ───────────── partners' personal accounts ─────────────
+create or replace function partners_accounts() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money');
+begin
+  return (select jsonb_agg(jsonb_build_object('key', k, 'name', partner_name(k),
+      'balance', (select coalesce(sum(amount), 0) from partner_entries where partner_key = k),
+      'drawn', (select coalesce(-sum(amount), 0) from partner_entries where partner_key = k and kind = 'draw'),
+      'entries', (select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'kind', e.kind, 'amount', e.amount, 'note', e.note, 'at', e.at, 'by', b.name) order by e.at desc), '[]')
+        from (select * from partner_entries where partner_key = k order by at desc limit 40) e join app_users b on b.id = e.by_user)) order by ord)
+    from unnest(array['abdelrahman', 'mohamed', 'ibrahim', 'youssef']) with ordinality x(k, ord));
+end $$;
+
+-- A partner takes money for himself: it leaves the custody it came from and is charged to his own account, not to the company's costs.
+create or replace function partner_money(p_key text, p_kind text, p_amount numeric, p_account bigint, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); a cash_accounts := my_account(u, p_account); mid bigint;
+begin
+  if p_kind not in ('draw', 'payout') then raise exception 'bad_state'; end if;
+  if p_key not in ('abdelrahman', 'mohamed', 'ibrahim', 'youssef') then raise exception 'not_found'; end if;
+  if coalesce(p_amount, 0) <= 0 then raise exception 'amount_required'; end if;
+  insert into cash_movements (account_id, amount, kind, ref_type, note, by_user)
+  values (a.id, -p_amount, case p_kind when 'draw' then 'partner_draw' else 'partner_payout' end, 'partner',
+    case p_kind when 'draw' then 'مسحوبات ' else 'صرف أرباح ' end || partner_name(p_key) || coalesce(' — ' || nullif(trim(p_note), ''), ''), u.id) returning id into mid;
+  insert into partner_entries (partner_key, kind, amount, note, movement_id, by_user) values (p_key, p_kind, -p_amount, nullif(trim(p_note), ''), mid, u.id);
+  perform notify(partner_ids(), 'partner_money', case p_kind when 'draw' then 'مسحوبات شريك: ' else 'صرف أرباح: ' end || partner_name(p_key),
+    money_txt(p_amount) || ' جنيه من ' || a.label, 'partners', null);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function partner_opening(p_key text, p_amount numeric, p_note text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  if exists (select 1 from partner_entries where partner_key = p_key and kind = 'opening') then raise exception 'opening_exists'; end if;
+  insert into partner_entries (partner_key, kind, amount, note, by_user) values (p_key, 'opening', coalesce(p_amount, 0), p_note, u.id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── recurring obligations ─────────────
+create or replace function dues_refresh() returns void language plpgsql security definer set search_path = public as $$
+declare o obligations; horizon date := cairo_today() + 35; m date; dd int;
+begin
+  for o in select * from obligations where status = 'active' loop
+    if o.every_days is not null then
+      insert into obligation_dues (obligation_id, due_on, amount)
+      select o.id, g::date, o.amount from generate_series(o.start_on, horizon, make_interval(days => o.every_days)) g on conflict do nothing;
+    elsif o.month_days is not null then
+      for m in select generate_series(month_of(o.start_on), horizon, interval '1 month')::date loop
+        foreach dd in array o.month_days loop
+          insert into obligation_dues (obligation_id, due_on, amount)
+          select o.id, x, o.amount from (select least(m + (dd - 1), (m + interval '1 month' - interval '1 day')::date) x) q
+          where x >= o.start_on and x <= horizon on conflict do nothing;
+        end loop;
+      end loop;
+    end if;
+  end loop;
+end $$;
+
+create or replace function due_paid(p_due bigint) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce(sum(expense_effective(e)), 0) from expenses e where e.link_type = 'obligation' and e.link_id = p_due
+$$;
+
+create or replace function obligations_view() returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('see_money');
+begin
+  perform dues_refresh();
+  return jsonb_build_object(
+    'rules', (select coalesce(jsonb_agg(jsonb_build_object('id', o.id, 'name', o.name, 'amount', o.amount, 'category', o.category, 'every_days', o.every_days,
+        'month_days', o.month_days, 'start_on', o.start_on, 'status', o.status, 'by', b.name) order by o.status, o.name), '[]')
+      from obligations o join app_users b on b.id = o.requested_by where o.status in ('active', 'requested')),
+    'dues', (select coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'name', o.name, 'category', o.category, 'due_on', d.due_on, 'amount', d.amount,
+        'paid', due_paid(d.id), 'remaining', greatest(d.amount - due_paid(d.id), 0), 'late', d.due_on < cairo_today(), 'today', d.due_on = cairo_today()) order by d.due_on), '[]')
+      from obligation_dues d join obligations o on o.id = d.obligation_id
+      where d.status = 'open' and o.status = 'active' and d.due_on <= cairo_today() + 30),
+    'paid_recent', (select coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'name', o.name, 'due_on', d.due_on, 'paid', due_paid(d.id)) order by d.due_on desc), '[]')
+      from (select * from obligation_dues where status = 'paid' order by due_on desc limit 10) d join obligations o on o.id = d.obligation_id));
+end $$;
+
+create or replace function obligation_save(p_id bigint, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('see_money'); oid bigint; days int[];
+begin
+  if coalesce(trim(p->>'name'), '') = '' or coalesce((p->>'amount')::numeric, 0) <= 0 then raise exception 'name_amount_required'; end if;
+  days := case when jsonb_typeof(p->'month_days') = 'array' and jsonb_array_length(p->'month_days') > 0
+    then (select array_agg(x::int order by x::int) from jsonb_array_elements_text(p->'month_days') x) end;
+  if days is null and coalesce((p->>'every_days')::int, 0) <= 0 then raise exception 'schedule_required'; end if;
+  if p_id is not null then
+    perform must('owner');
+    update obligations set name = trim(p->>'name'), amount = (p->>'amount')::numeric, category = coalesce(nullif(p->>'category', ''), category),
+      every_days = case when days is null then (p->>'every_days')::int end, month_days = days, start_on = coalesce((p->>'start_on')::date, start_on)
+    where id = p_id;
+    -- open future dues follow the new rule
+    delete from obligation_dues d where d.obligation_id = p_id and d.status = 'open' and d.due_on >= cairo_today() and due_paid(d.id) = 0;
+    return jsonb_build_object('id', p_id);
+  end if;
+  insert into obligations (name, amount, category, every_days, month_days, start_on, status, requested_by, decided_by)
+  values (trim(p->>'name'), (p->>'amount')::numeric, coalesce(nullif(p->>'category', ''), 'أخرى'), case when days is null then (p->>'every_days')::int end, days,
+    coalesce((p->>'start_on')::date, cairo_today()), case when can(u, 'owner') then 'active' else 'requested' end, u.id, case when can(u, 'owner') then u.id end)
+  returning id into oid;
+  if not can(u, 'owner') then
+    perform notify(key_ids(array['owner']), 'obligation', 'طلب إضافة التزام: ' || trim(p->>'name'), u.name || ' — ' || money_txt((p->>'amount')::numeric) || ' جنيه', 'obligation', oid);
+  end if;
+  return jsonb_build_object('id', oid);
+end $$;
+
+create or replace function obligation_decide(p_id bigint, p_status text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  if p_status not in ('active', 'rejected', 'stopped') then raise exception 'bad_state'; end if;
+  update obligations set status = p_status, decided_by = u.id where id = p_id;
+  if p_status = 'stopped' then delete from obligation_dues d where d.obligation_id = p_id and d.status = 'open' and d.due_on > cairo_today() and due_paid(d.id) = 0; end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Nothing leaves the cash on the due date by itself: someone pays, and only then it is an expense.
+create or replace function due_pay(p_due bigint, p_amount numeric, p_account bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); d obligation_dues; o obligations;
+begin
+  select * into d from obligation_dues where id = p_due for update;
+  if d.status <> 'open' then raise exception 'bad_state'; end if;
+  select * into o from obligations where id = d.obligation_id;
+  perform expense_write(u, p_account, p_amount, o.category, o.name || ' — استحقاق ' || to_char(d.due_on, 'DD/MM'), d.due_on, 'obligation', d.id, null, 'obligation');
+  if due_paid(d.id) >= d.amount then update obligation_dues set status = 'paid' where id = p_due; end if;
+  return jsonb_build_object('ok', true, 'remaining', greatest(d.amount - due_paid(d.id), 0));
+end $$;
+
+create or replace function due_skip(p_due bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  update obligation_dues set status = 'skipped' where id = p_due and status = 'open';
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── stock ─────────────
+create or replace function stock_qty(p_product bigint) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce(sum(qty), 0) from stock_moves where product_id = p_product
+$$;
+create or replace function stock_value() returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('value', coalesce(round(sum(greatest(q, 0) * avg_cost), 2), 0), 'negative', count(*) filter (where q < 0), 'products', count(*))
+  from (select p.avg_cost, stock_qty(p.id) q from products p where p.active) x
+$$;
+
+-- Goods in at cost; the average cost moves with each purchase, old stock is never re-priced at today's price.
+create or replace function stock_in(p_product bigint, p_qty numeric, p_cost numeric, p_kind text, p_ref_type text, p_ref_id bigint, p_by uuid, p_note text default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare pr products; q0 numeric;
+begin
+  select * into pr from products where id = p_product for update;
+  if not found then raise exception 'not_found'; end if;
+  q0 := greatest(stock_qty(p_product), 0);
+  update products set avg_cost = case when q0 + p_qty > 0 then (q0 * avg_cost + p_qty * p_cost) / (q0 + p_qty) else p_cost end where id = p_product;
+  insert into stock_moves (product_id, qty, unit_cost, kind, ref_type, ref_id, note, by_user) values (p_product, p_qty, p_cost, p_kind, p_ref_type, p_ref_id, p_note, p_by);
+end $$;
+
+create or replace function products_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('sell');
+begin
+  return jsonb_build_object('summary', case when can(u, 'see_money') then stock_value() end,
+    'items', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'sku', p.sku, 'name', p.name, 'kind', p.kind, 'size', p.size, 'unit', p.unit,
+        'qty', stock_qty(p.id), 'sale_price', p.sale_price,
+        'has_opening', exists (select 1 from stock_moves m where m.product_id = p.id and m.kind = 'opening'),
+        'moves', (select count(*) from stock_moves m where m.product_id = p.id),
+        'avg_cost', case when can(u, 'see_money') then round(p.avg_cost, 2) end,
+        'value', case when can(u, 'see_money') then round(greatest(stock_qty(p.id), 0) * p.avg_cost, 2) end,
+        'kit', (select coalesce(jsonb_agg(jsonb_build_object('part_id', k.part_id, 'name', x.name, 'qty', k.qty, 'unit', x.unit)), '[]') from kit_parts k join products x on x.id = k.part_id where k.device_id = p.id))
+        order by p.kind, p.name), '[]') from products p where p.active));
+end $$;
+
+create or replace function product_save(p_id bigint, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock'); pid bigint := p_id; k jsonb;
+begin
+  if coalesce(trim(p->>'name'), '') = '' then raise exception 'name_required'; end if;
+  if pid is null then
+    insert into products (sku, name, kind, size, unit, sale_price) values (nullif(trim(p->>'sku'), ''), trim(p->>'name'), coalesce(nullif(p->>'kind', ''), 'part'),
+      nullif(p->>'size', ''), coalesce(nullif(p->>'unit', ''), 'قطعة'), nullif(p->>'sale_price', '')::numeric) returning id into pid;
+  else
+    update products set sku = nullif(trim(p->>'sku'), ''), name = trim(p->>'name'), kind = coalesce(nullif(p->>'kind', ''), kind), size = nullif(p->>'size', ''),
+      unit = coalesce(nullif(p->>'unit', ''), unit), sale_price = nullif(p->>'sale_price', '')::numeric where id = pid;
+  end if;
+  -- the count and the purchase cost, entered with the item: the opening stock (once); before any movement the cost can still be fixed
+  if nullif(p->>'opening_qty', '') is not null and not exists (select 1 from stock_moves where product_id = pid and kind = 'opening') then
+    perform stock_in(pid, (p->>'opening_qty')::numeric, coalesce(nullif(p->>'unit_cost', '')::numeric, 0), 'opening', null, null, u.id, 'رصيد افتتاحي من الجرد');
+  elsif nullif(p->>'unit_cost', '') is not null and not exists (select 1 from stock_moves where product_id = pid) then
+    update products set avg_cost = (p->>'unit_cost')::numeric where id = pid;
+  end if;
+  if p ? 'active' then update products set active = (p->>'active')::boolean where id = pid; end if;
+  if jsonb_typeof(p->'kit') = 'array' then
+    delete from kit_parts where device_id = pid;
+    for k in select * from jsonb_array_elements(p->'kit') loop
+      if (k->>'part_id')::bigint <> pid and coalesce((k->>'qty')::numeric, 0) > 0 then
+        insert into kit_parts (device_id, part_id, qty) values (pid, (k->>'part_id')::bigint, (k->>'qty')::numeric) on conflict (device_id, part_id) do update set qty = excluded.qty;
+      end if;
+    end loop;
+  end if;
+  return jsonb_build_object('id', pid);
+end $$;
+
+create or replace function stock_opening(p_product bigint, p_qty numeric, p_cost numeric) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock');
+begin
+  if exists (select 1 from stock_moves where product_id = p_product and kind = 'opening') then raise exception 'opening_exists'; end if;
+  if p_qty is null or p_cost is null or p_cost < 0 then raise exception 'bad_amount'; end if;
+  perform stock_in(p_product, p_qty, p_cost, 'opening', null, null, u.id, 'رصيد افتتاحي');
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function stock_adjust(p_product bigint, p_qty numeric, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock'); pr products;
+begin
+  if coalesce(p_qty, 0) = 0 then raise exception 'bad_amount'; end if;
+  if coalesce(trim(p_note), '') = '' then raise exception 'reason_required'; end if;
+  select * into pr from products where id = p_product;
+  insert into stock_moves (product_id, qty, unit_cost, kind, note, by_user) values (p_product, p_qty, pr.avg_cost, 'adjust', trim(p_note), u.id);
+  perform notify(partner_ids(), 'stock', 'تسوية مخزن: ' || pr.name, (case when p_qty > 0 then '+' else '' end) || p_qty || ' ' || pr.unit || ' — ' || p_note, 'stock', p_product);
+  return jsonb_build_object('ok', true, 'qty', stock_qty(p_product));
+end $$;
+
+create or replace function product_moves(p_id bigint) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('qty', m.qty, 'kind', m.kind, 'unit_cost', round(m.unit_cost, 2), 'note', m.note, 'at', m.at, 'by', b.name,
+      'ref', case m.ref_type when 'installation' then (select code from installations where id = m.ref_id) when 'invoice' then (select s.name from purchase_invoices v join suppliers s on s.id = v.supplier_id where v.id = m.ref_id) end,
+      'after', (select sum(x.qty) from stock_moves x where x.product_id = m.product_id and x.id <= m.id)) order by m.id desc)
+    from stock_moves m left join app_users b on b.id = m.by_user where m.product_id = p_id), '[]');
+end $$;
+
+-- What a job uses, from the catalog. Devices bring their kit with them.
+create or replace function installation_items_set(p_id bigint, p_items jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sell'); i installations; it jsonb;
+begin
+  select * into i from installations where id = p_id for update;
+  if not found or not (can(u, 'manage') or i.sales_id is not distinct from u.id) then raise exception 'not_found'; end if;
+  if i.stock_done_at is not null then raise exception 'locked_after_collection'; end if;
+  delete from installation_items where installation_id = p_id;
+  for it in select * from jsonb_array_elements(coalesce(p_items, '[]')) loop
+    if coalesce((it->>'qty')::numeric, 0) > 0 then
+      insert into installation_items (installation_id, product_id, qty) values (p_id, (it->>'product_id')::bigint, (it->>'qty')::numeric);
+    end if;
+  end loop;
+  perform log_event(p_id, 'items_set', jsonb_build_object('items', p_items));
+  if i.collected_at is not null then perform stock_deduct(p_id); end if;   -- already collected: the stock leaves now
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Once, at full collection: devices, their kits and the extras leave the stock, and the job's cost is fixed at today's average cost.
+create or replace function stock_deduct(p_id bigint) returns void language plpgsql security definer set search_path = public as $$
+declare i installations; it record; k record; cost numeric := 0; short text[] := '{}'; q numeric;
+begin
+  select * into i from installations where id = p_id for update;
+  if i.stock_done_at is not null or not exists (select 1 from installation_items where installation_id = p_id) then return; end if;
+  for it in select x.product_id, x.qty, p.avg_cost, p.kind, p.name from installation_items x join products p on p.id = x.product_id where x.installation_id = p_id loop
+    insert into stock_moves (product_id, qty, unit_cost, kind, ref_type, ref_id, by_user) values (it.product_id, -it.qty, it.avg_cost, 'install', 'installation', p_id, auth.uid());
+    cost := cost + it.qty * it.avg_cost;
+    for k in select kp.part_id, kp.qty * it.qty q2, p.avg_cost from kit_parts kp join products p on p.id = kp.part_id where kp.device_id = it.product_id loop
+      insert into stock_moves (product_id, qty, unit_cost, kind, ref_type, ref_id, by_user) values (k.part_id, -k.q2, k.avg_cost, 'install', 'installation', p_id, auth.uid());
+      cost := cost + k.q2 * k.avg_cost;
+    end loop;
+  end loop;
+  update installations set cost_snapshot = round(cost, 2), stock_done_at = now() where id = p_id;
+  select array_agg(p.name || ' (' || stock_qty(p.id) || ')') into short from products p
+    where stock_qty(p.id) < 0 and exists (select 1 from stock_moves m where m.product_id = p.id and m.ref_type = 'installation' and m.ref_id = p_id);
+  if cardinality(short) > 0 then
+    perform notify(key_ids(array['owner', 'youssef']) || mgmt_ids(), 'stock_short', 'نقص في المخزن بعد ' || i.code, array_to_string(short, '، '), 'stock', null);
+  end if;
+end $$;
+
+-- ───────────── suppliers ─────────────
+create or replace function supplier_debt(p_id bigint) returns numeric language sql stable security definer set search_path = public as $$
+  select s.opening_balance + coalesce((select sum(total) from purchase_invoices where supplier_id = s.id), 0)
+       - coalesce((select sum(amount) from supplier_payments where supplier_id = s.id), 0)
+  from suppliers s where s.id = p_id
+$$;
+create or replace function request_paid(p_id bigint) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce(sum(amount), 0) from supplier_payments where request_id = p_id
+$$;
+
+create or replace function suppliers_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money');
+begin
+  return jsonb_build_object('total_debt', (select coalesce(sum(supplier_debt(id)), 0) from suppliers),
+    'items', (select coalesce(jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name, 'phone', s.phone, 'debt', supplier_debt(s.id),
+        'last', (select max(invoice_date) from purchase_invoices where supplier_id = s.id),
+        'open_requests', (select count(*) from supplier_pay_requests r where r.supplier_id = s.id and r.status in ('pending', 'approved'))) order by supplier_debt(s.id) desc, s.name), '[]')
+      from suppliers s where s.active));
+end $$;
+
+create or replace function supplier_get(p_id bigint) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money'); s suppliers;
+begin
+  select * into s from suppliers where id = p_id;
+  if not found then raise exception 'not_found'; end if;
+  return jsonb_build_object('id', s.id, 'name', s.name, 'phone', s.phone, 'notes', s.notes, 'opening', s.opening_balance, 'debt', supplier_debt(s.id),
+    'invoices', (select coalesce(jsonb_agg(jsonb_build_object('id', v.id, 'number', v.number, 'date', v.invoice_date, 'total', v.total, 'paid_now', v.paid_now, 'note', v.note, 'by', b.name,
+        'lines', (select coalesce(jsonb_agg(jsonb_build_object('name', p.name, 'qty', l.qty, 'unit_cost', l.unit_cost, 'unit', p.unit)), '[]') from purchase_lines l join products p on p.id = l.product_id where l.invoice_id = v.id))
+        order by v.invoice_date desc, v.id desc), '[]') from purchase_invoices v join app_users b on b.id = v.by_user where v.supplier_id = s.id),
+    'payments', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'amount', p.amount, 'account', a.label, 'by', b.name, 'at', p.at, 'reference', p.reference) order by p.at desc), '[]')
+      from supplier_payments p join cash_accounts a on a.id = p.account_id join app_users b on b.id = p.by_user where p.supplier_id = s.id),
+    'requests', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'amount', r.amount, 'approved', r.approved_amount, 'paid', request_paid(r.id),
+        'remaining', greatest(coalesce(r.approved_amount, r.amount) - request_paid(r.id), 0), 'status', r.status, 'note', r.note, 'by', b.name, 'at', r.created_at) order by r.created_at desc), '[]')
+      from supplier_pay_requests r join app_users b on b.id = r.requested_by where r.supplier_id = s.id));
+end $$;
+
+create or replace function supplier_save(p_id bigint, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock'); sid bigint := p_id;
+begin
+  if coalesce(trim(p->>'name'), '') = '' then raise exception 'name_required'; end if;
+  if sid is null then
+    insert into suppliers (name, phone, notes, opening_balance, created_by) values (trim(p->>'name'), nullif(p->>'phone', ''), nullif(p->>'notes', ''),
+      coalesce(nullif(p->>'opening_balance', '')::numeric, 0), u.id) returning id into sid;
+  else
+    update suppliers set name = trim(p->>'name'), phone = nullif(p->>'phone', ''), notes = nullif(p->>'notes', '') where id = sid;
+    -- only the owner fixes what we owed on day one; the audit log keeps the old figure
+    if can(u, 'owner') and nullif(p->>'opening_balance', '') is not null then
+      update suppliers set opening_balance = (p->>'opening_balance')::numeric where id = sid and opening_balance is distinct from (p->>'opening_balance')::numeric;
+      if found then perform notify(partner_ids(), 'supplier', 'اتعدل الرصيد السابق للمورد ' || trim(p->>'name'), money_txt((p->>'opening_balance')::numeric) || ' جنيه', 'supplier', sid); end if;
+    end if;
+  end if;
+  return jsonb_build_object('id', sid);
+end $$;
+
+-- A purchase invoice: goods in at cost. On credit it adds to what we owe; paid now it comes out of the payer's custody.
+create or replace function invoice_add(p_supplier bigint, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); vid bigint; tot numeric := 0; l jsonb; paid boolean := coalesce((p->>'paid_now')::boolean, false); s suppliers; pid bigint; mid bigint;
+begin
+  if not (can(u, 'stock') or (paid and can(u, 'collect'))) then raise exception 'not_allowed:invoice' using errcode = '42501'; end if;
+  select * into s from suppliers where id = p_supplier;
+  if not found then raise exception 'not_found'; end if;
+  if jsonb_typeof(p->'lines') = 'array' and jsonb_array_length(p->'lines') > 0 then
+    select sum((x->>'qty')::numeric * (x->>'unit_cost')::numeric) into tot from jsonb_array_elements(p->'lines') x;
+  else tot := coalesce(nullif(p->>'total', '')::numeric, 0); end if;
+  if tot <= 0 then raise exception 'amount_required'; end if;
+  insert into purchase_invoices (supplier_id, number, invoice_date, total, paid_now, note, by_user)
+  values (p_supplier, nullif(p->>'number', ''), coalesce(nullif(p->>'date', '')::date, cairo_today()), round(tot, 2), paid, nullif(p->>'note', ''), u.id) returning id into vid;
+  for l in select * from jsonb_array_elements(coalesce(p->'lines', '[]')) loop
+    insert into purchase_lines (invoice_id, product_id, qty, unit_cost) values (vid, (l->>'product_id')::bigint, (l->>'qty')::numeric, (l->>'unit_cost')::numeric);
+    perform stock_in((l->>'product_id')::bigint, (l->>'qty')::numeric, (l->>'unit_cost')::numeric, 'purchase', 'invoice', vid, u.id);
+  end loop;
+  if paid then
+    perform my_account(u, (p->>'account_id')::bigint);
+    insert into supplier_payments (supplier_id, invoice_id, amount, account_id, reference, by_user) values (p_supplier, vid, round(tot, 2), (p->>'account_id')::bigint, 'فاتورة كاش', u.id) returning id into pid;
+    insert into cash_movements (account_id, amount, kind, ref_type, ref_id, by_user) values ((p->>'account_id')::bigint, -round(tot, 2), 'supplier_payment', 'supplier_payment', pid, u.id) returning id into mid;
+  end if;
+  perform notify(partner_ids(), 'invoice', 'فاتورة ' || case when paid then 'كاش' else 'آجل' end || ' من ' || s.name, money_txt(tot) || ' جنيه — ' || u.name ||
+    case when paid then '' else '. المديونية بقت ' || money_txt(supplier_debt(p_supplier)) end, 'supplier', p_supplier);
+  return jsonb_build_object('id', vid, 'total', round(tot, 2));
+end $$;
+
+create or replace function pay_request_create(p_supplier bigint, p_amount numeric, p_note text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); rid bigint; s suppliers;
+begin
+  select * into s from suppliers where id = p_supplier;
+  if not found then raise exception 'not_found'; end if;
+  if coalesce(p_amount, 0) <= 0 then raise exception 'amount_required'; end if;
+  insert into supplier_pay_requests (supplier_id, amount, note, requested_by, status, approved_amount, decided_by, decided_at)
+  values (p_supplier, p_amount, nullif(trim(p_note), ''), u.id, case when can(u, 'owner') then 'approved' else 'pending' end,
+    case when can(u, 'owner') then p_amount end, case when can(u, 'owner') then u.id end, case when can(u, 'owner') then now() end) returning id into rid;
+  perform notify(partner_ids(), 'supplier_request', case when can(u, 'owner') then 'سداد معتمد للمورد ' else 'طلب سداد للمورد ' end || s.name,
+    money_txt(p_amount) || ' جنيه — ' || u.name || case when can(u, 'owner') then '. محمد أو إبراهيم ينفذ.' else '. مستني موافقة مانا.' end, 'supplier', p_supplier);
+  return jsonb_build_object('id', rid);
+end $$;
+
+create or replace function pay_request_decide(p_id bigint, p_approve boolean, p_amount numeric default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); r supplier_pay_requests;
+begin
+  select * into r from supplier_pay_requests where id = p_id for update;
+  if r.status <> 'pending' then raise exception 'already_decided'; end if;
+  update supplier_pay_requests set status = case when p_approve then 'approved' else 'rejected' end, approved_amount = case when p_approve then coalesce(p_amount, r.amount) end,
+    decided_by = u.id, decided_at = now() where id = p_id;
+  perform notify(partner_ids(), 'supplier_request', case when p_approve then 'اتوافق على سداد ' else 'اترفض سداد ' end || money_txt(coalesce(p_amount, r.amount)) || ' جنيه',
+    (select name from suppliers where id = r.supplier_id), 'supplier', r.supplier_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Paying an approved request, in one go or in parts, from one custody or two. The same part is never paid twice.
+create or replace function pay_request_execute(p_id bigint, p_amount numeric, p_account bigint, p_reference text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); r supplier_pay_requests; a cash_accounts := my_account(u, p_account); rem numeric; pid bigint;
+begin
+  select * into r from supplier_pay_requests where id = p_id for update;
+  if r.status <> 'approved' then raise exception 'bad_state'; end if;
+  rem := r.approved_amount - request_paid(p_id);
+  if coalesce(p_amount, 0) <= 0 then raise exception 'amount_required'; end if;
+  if p_amount > rem then raise exception 'more_than_remaining'; end if;
+  insert into supplier_payments (supplier_id, request_id, amount, account_id, reference, by_user) values (r.supplier_id, p_id, p_amount, a.id, nullif(trim(p_reference), ''), u.id) returning id into pid;
+  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, by_user) values (a.id, -p_amount, 'supplier_payment', 'supplier_payment', pid, u.id);
+  if request_paid(p_id) >= r.approved_amount then update supplier_pay_requests set status = 'done' where id = p_id; end if;
+  perform notify(partner_ids(), 'supplier_paid', u.name || ' سدّد ' || money_txt(p_amount) || ' جنيه لـ ' || (select name from suppliers where id = r.supplier_id),
+    'من ' || a.label || case when rem - p_amount > 0 then '. باقي ' || money_txt(rem - p_amount) || ' من الطلب' else '. الطلب اكتمل' end, 'supplier', r.supplier_id);
+  return jsonb_build_object('ok', true, 'remaining', rem - p_amount);
+end $$;
+
+create or replace function pay_request_close(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  update supplier_pay_requests set status = 'closed', approved_amount = request_paid(p_id) where id = p_id and status = 'approved';
+  if not found then raise exception 'bad_state'; end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── profit ─────────────
+create or replace function job_transport_cost(i installations) returns numeric language sql stable security definer set search_path = public as $$
+  select case when i.region = 'inside' then coalesce((setting('costs', '{"transport_inside": 900}')->>'transport_inside')::numeric, 900)
+    else coalesce(i.transport_cost, nullif(i.transport_amount, 0), 0) end
+$$;
+
+create or replace function finance_summary(f date, t date, u app_users) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare r jsonb; inv jsonb := stock_value(); cash numeric; debt numeric;
+begin
+  select jsonb_build_object('sales', coalesce(sum(paid), 0), 'count', count(*), 'cost', coalesce(sum(cost), 0), 'transport', coalesce(sum(tr), 0),
+      'profit', coalesce(sum(paid - coalesce(cost, 0) - tr), 0), 'no_cost', count(*) filter (where cost is null))
+    into r from (select (inst_money(i.id)->>'paid')::numeric paid, i.cost_snapshot cost, job_transport_cost(i) tr
+      from installations i where i.collected_at is not null and (i.collected_at at time zone 'Africa/Cairo')::date between f and t) x;
+  select coalesce(sum(acc_balance(id)), 0) into cash from cash_accounts where active and kind = 'operating';
+  select coalesce(sum(supplier_debt(id)), 0) into debt from suppliers;
+  return r || jsonb_build_object(
+    'margin', case when (r->>'sales')::numeric > 0 then round((r->>'profit')::numeric / (r->>'sales')::numeric * 100, 1) end,
+    'expenses', (select coalesce(sum(expense_effective(e)), 0) from expenses e where e.spent_on between f and t),
+    'stock', inv, 'supplier_debt', debt, 'operating_total', cash + (inv->>'value')::numeric);
+end $$;
+
+-- How many things are waiting for this person on the accounts side (the badge on «الحسابات»).
+create or replace function money_todo(u app_users) returns int language sql stable security definer set search_path = public as $$
+  select (select count(*) from transfers t join cash_accounts a on a.id = t.to_account where t.status = 'pending' and a.holder_id = u.id)::int
+    + (select count(*) from reserve_requests r where r.status = 'pending' and u.partner_key is not null and not exists (select 1 from reserve_votes v where v.request_id = r.id and v.partner_key = u.partner_key))::int
+    + (select count(*) from reserve_requests r join cash_accounts a on a.id = r.account_id where r.status = 'approved' and a.holder_id = u.id)::int
+    + case when can(u, 'owner') then (select count(*) from corrections where status = 'pending')::int + (select count(*) from supplier_pay_requests where status = 'pending')::int else 0 end
+    + case when can(u, 'collect') then (select count(*) from supplier_pay_requests where status = 'approved')::int
+        + (select count(*) from installations i where i.status <> 'cancelled' and coalesce(i.deposit_claim, 0) > (inst_money(i.id)->>'deposit')::numeric)::int
+        + (select count(*) from obligation_dues d join obligations o on o.id = d.obligation_id where d.status = 'open' and o.status = 'active' and d.due_on <= cairo_today())::int else 0 end
+$$;
+
+-- ───────────── the weekly closing, Friday to Thursday ─────────────
+create or replace function week_row(p_start date) returns weeks language plpgsql security definer set search_path = public as $$
+declare w weeks; s date := week_start_of(p_start);
+begin
+  insert into weeks (starts_on, ends_on) values (s, s + 6) on conflict (starts_on) do nothing;
+  select * into w from weeks where starts_on = s;
+  return w;
+end $$;
+
+create or replace function week_summary(w weeks) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare fin jsonb := finance_summary(w.starts_on, w.ends_on, null); inv jsonb := stock_value();
+begin
+  return jsonb_build_object(
+    'accounts', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'label', a.label, 'holder', h.name, 'holder_key', h.partner_key, 'book', acc_balance(a.id),
+        'count', (select jsonb_build_object('id', c.id, 'book', c.book, 'actual', c.actual, 'diff', c.actual - c.book, 'status', c.status) from week_counts c where c.week_id = w.id and c.account_id = a.id))
+        order by h.name, a.id), '[]') from cash_accounts a join app_users h on h.id = a.holder_id where a.active and a.kind = 'operating'),
+    'cash', (select coalesce(sum(acc_balance(id)), 0) from cash_accounts where active and kind = 'operating'),
+    'reserve', coalesce(acc_balance(reserve_account()), 0),
+    'sales', fin->'sales', 'jobs', fin->'count', 'cost', fin->'cost', 'transport', fin->'transport', 'profit', fin->'profit', 'margin', fin->'margin', 'no_cost', fin->'no_cost',
+    'expenses', fin->'expenses',
+    'expenses_by_category', (select coalesce(jsonb_agg(jsonb_build_object('category', c, 'total', s) order by s desc), '[]') from (
+        select e.category c, sum(expense_effective(e)) s from expenses e where e.spent_on between w.starts_on and w.ends_on group by e.category) q),
+    'net', (fin->>'profit')::numeric - (fin->>'expenses')::numeric,
+    'stock_value', inv->'value', 'stock_negative', inv->'negative',
+    'supplier_debt', fin->'supplier_debt',
+    'tech_due', (select coalesce(sum(greatest(tech_remaining(t.id, w.starts_on), 0)), 0) from technicians t),
+    'tech_list', (select coalesce(jsonb_agg(jsonb_build_object('name', t.name, 'amount', tech_remaining(t.id, w.starts_on)) order by t.name), '[]') from technicians t where tech_remaining(t.id, w.starts_on) <> 0),
+    'sales_list', (select coalesce(jsonb_agg(jsonb_build_object('name', s.name, 'amount', (sales_month_stats(s.id, month_of(w.ends_on))->>'remaining')::numeric) order by s.name), '[]')
+       from app_users s where s.role = 'sales' and s.active and (sales_month_stats(s.id, month_of(w.ends_on))->>'remaining')::numeric <> 0),
+    'supplier_list', (select coalesce(jsonb_agg(jsonb_build_object('name', x.name, 'amount', supplier_debt(x.id)) order by supplier_debt(x.id) desc), '[]') from suppliers x where supplier_debt(x.id) <> 0),
+    'dues_list', (select coalesce(jsonb_agg(jsonb_build_object('name', o.name, 'due_on', d.due_on, 'amount', d.amount - due_paid(d.id)) order by d.due_on), '[]')
+       from obligation_dues d join obligations o on o.id = d.obligation_id where d.status = 'open' and o.status = 'active' and d.due_on <= w.ends_on and d.amount - due_paid(d.id) > 0),
+    'sales_due', (select coalesce(sum(greatest((sales_month_stats(s.id, month_of(w.ends_on))->>'remaining')::numeric, 0)), 0) from app_users s where s.role = 'sales' and s.active),
+    'dues', (select coalesce(sum(greatest(d.amount - due_paid(d.id), 0)), 0) from obligation_dues d join obligations o on o.id = d.obligation_id where d.status = 'open' and o.status = 'active' and d.due_on <= w.ends_on),
+    'pending_transfers', (select coalesce(sum(amount), 0) from transfers where status = 'pending'),
+    'pending_corrections', (select count(*) from corrections where status = 'pending'),
+    'partners', (select jsonb_agg(jsonb_build_object('key', k, 'name', partner_name(k), 'balance', (select coalesce(sum(amount), 0) from partner_entries where partner_key = k))) from unnest(array['abdelrahman', 'mohamed', 'ibrahim', 'youssef']) k));
+end $$;
+
+create or replace function week_get(p_start date default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('see_money'); w weeks := week_row(coalesce(p_start, cairo_today())); s jsonb;
+begin
+  perform dues_refresh();
+  s := case when w.status = 'closed' and w.snapshot is not null then w.snapshot else week_summary(w) end;
+  return jsonb_build_object('id', w.id, 'starts_on', w.starts_on, 'ends_on', w.ends_on, 'status', w.status, 'distributable', w.distributable, 'note', w.note,
+    'closed_by', (select name from app_users where id = w.closed_by), 'closed_at', w.closed_at, 'is_current', w.starts_on = week_start_of(cairo_today()),
+    'shares', (select coalesce(jsonb_agg(jsonb_build_object('name', partner_name(e.partner_key), 'amount', e.amount)), '[]') from partner_entries e where e.week_id = w.id and e.kind = 'profit_share'),
+    'reserve_request', (select jsonb_build_object('id', r.id, 'amount', r.amount, 'status', r.status) from reserve_requests r where r.week_id = w.id order by id desc limit 1),
+    'blocked', case when (s->>'supplier_debt')::numeric > 0 then 'debts' end) || jsonb_build_object('summary', s);
+end $$;
+
+create or replace function weeks_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('starts_on', w.starts_on, 'ends_on', w.ends_on, 'status', w.status,
+      'net', coalesce(w.snapshot->'net', '0'::jsonb), 'sales', coalesce(w.snapshot->'sales', '0'::jsonb), 'closed_at', w.closed_at) order by w.starts_on desc)
+    from weeks w), '[]');
+end $$;
+
+-- The real count of each custody, against what the books say.
+create or replace function week_count(p_start date, p_account bigint, p_actual numeric) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('see_money'); w weeks := week_row(p_start); a cash_accounts;
+begin
+  if w.status = 'closed' then raise exception 'week_closed'; end if;
+  select * into a from cash_accounts where id = p_account and kind = 'operating';
+  if not found or not (a.holder_id = u.id or can(u, 'owner')) then raise exception 'not_your_account' using errcode = '42501'; end if;
+  if p_actual is null then raise exception 'amount_required'; end if;
+  if exists (select 1 from week_counts where week_id = w.id and account_id = p_account and status <> 'counted') then raise exception 'already_decided'; end if;
+  insert into week_counts (week_id, account_id, book, actual, by_user) values (w.id, p_account, acc_balance(p_account), p_actual, u.id)
+  on conflict (week_id, account_id) do update set book = excluded.book, actual = excluded.actual, by_user = excluded.by_user, at = now();
+  return jsonb_build_object('ok', true, 'diff', p_actual - acc_balance(p_account));
+end $$;
+
+-- A shortage is charged to the holder's own account; a surplus stays with the company and waits for the reserve vote.
+create or replace function week_settle_count(p_count bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); c week_counts; a cash_accounts; diff numeric; mid bigint; k text;
+begin
+  select * into c from week_counts where id = p_count for update;
+  if c.status <> 'counted' then raise exception 'already_decided'; end if;
+  select * into a from cash_accounts where id = c.account_id;
+  select partner_key into k from app_users where id = a.holder_id;
+  diff := c.actual - c.book;
+  if diff = 0 then raise exception 'bad_amount'; end if;
+  if diff < 0 then
+    insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (a.id, diff, 'shortage', 'week_count', c.id, 'عجز جرد', u.id) returning id into mid;
+    insert into partner_entries (partner_key, kind, amount, note, movement_id, week_id, by_user) values (k, 'shortage', diff, 'عجز في ' || a.label, mid, c.week_id, u.id);
+    update week_counts set status = 'charged' where id = p_count;
+    perform notify(partner_ids(), 'shortage', 'عجز ' || money_txt(-diff) || ' جنيه في ' || a.label, 'اتخصم من حساب ' || partner_name(k) || ' الشخصي', 'week', c.week_id);
+  else
+    insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (a.id, diff, 'surplus', 'week_count', c.id, 'فائض جرد', u.id);
+    update week_counts set status = 'surplus_kept' where id = p_count;
+    perform notify(partner_ids(), 'surplus', 'فائض ' || money_txt(diff) || ' جنيه في ' || a.label, 'فلوس شركة مش لحد؛ راجعوا مصدرها وحوّلوها للاحتياطي بموافقة الأربعة', 'week', c.week_id);
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Closing: the owner sets what can be shared, gives each partner his share (never more than allowed) and what goes to the reserve.
+create or replace function week_close(p_start date, p_distributable numeric, p_shares jsonb, p_to_reserve numeric, p_reserve_account bigint, p_note text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); w weeks := week_row(p_start); s jsonb; total numeric := 0; k text; amt numeric;
+begin
+  if w.status = 'closed' then raise exception 'week_closed'; end if;
+  if w.ends_on > cairo_today() then raise exception 'week_not_over'; end if;
+  s := week_summary(w);
+  select coalesce(sum(value::numeric), 0) into total from jsonb_each_text(coalesce(p_shares, '{}'));
+  if total > 0 and (s->>'supplier_debt')::numeric > 0 then raise exception 'debts_first'; end if;
+  if total + coalesce(p_to_reserve, 0) > coalesce(p_distributable, 0) then raise exception 'more_than_distributable'; end if;
+  for k, amt in select key, value::numeric from jsonb_each_text(coalesce(p_shares, '{}')) loop
+    if amt > 0 then insert into partner_entries (partner_key, kind, amount, note, week_id, by_user) values (k, 'profit_share', amt, 'نصيب أرباح أسبوع ' || to_char(w.starts_on, 'DD/MM'), w.id, u.id); end if;
+  end loop;
+  if coalesce(p_to_reserve, 0) > 0 then
+    perform reserve_request_create('deposit', p_to_reserve, 'من تقفيل أسبوع ' || to_char(w.starts_on, 'DD/MM') || ' — ' || to_char(w.ends_on, 'DD/MM'), p_reserve_account, w.id);
+  end if;
+  update weeks set status = 'closed', snapshot = s, distributable = p_distributable, note = p_note, closed_by = u.id, closed_at = now() where id = w.id;
+  perform notify(partner_ids(), 'week', 'اتقفل أسبوع ' || to_char(w.starts_on, 'DD/MM') || ' — ' || to_char(w.ends_on, 'DD/MM'),
+    'صافي التشغيل ' || money_txt((s->>'net')::numeric) || ' جنيه' || case when total > 0 then '، توزيع ' || money_txt(total) else '' end, 'week', w.id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── sales team ─────────────
+create or replace function sales_rules() returns jsonb language sql stable security definer set search_path = public as $$
+  select '{"shift_start": "11:00", "shift_end": "19:00", "break_minutes": 30, "commission_rate": 0.01, "unlock_share": 0.5}'::jsonb || setting('sales_rules', '{}')
+$$;
+create or replace function cairo_now() returns timestamp language sql stable as $$ select now() at time zone 'Africa/Cairo' $$;
+
+create or replace function sales_month_stats(p_user uuid, p_month date) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare r jsonb := sales_rules(); m date := month_of(p_month); target numeric; achieved numeric; deals int; base numeric; bonus numeric; ded numeric; paid numeric;
+  unlocked boolean; comm numeric; att jsonb;
+begin
+  select coalesce((select t.target from sales_targets t where t.user_id = p_user and t.month = m), 0) into target;
+  select coalesce(sum((inst_money(i.id)->>'paid')::numeric), 0), count(*) into achieved, deals from installations i
+    where i.sales_id = p_user and i.collected_at is not null and month_of((i.collected_at at time zone 'Africa/Cairo')::date) = m;
+  select coalesce((select base_salary from sales_profiles where user_id = p_user), 0) into base;
+  select coalesce(sum(amount) filter (where kind = 'bonus'), 0), coalesce(sum(amount) filter (where kind = 'deduction'), 0) into bonus, ded
+    from sales_adjustments where user_id = p_user and month = m;
+  select coalesce(sum(expense_effective(e)), 0) into paid from expenses e where e.source = 'salary' and e.link_user = p_user and month_of(e.spent_on) = m;
+  -- the commission opens only past half the month's target, then it is on everything collected that month
+  unlocked := target > 0 and achieved > target * (r->>'unlock_share')::numeric;
+  comm := case when unlocked then round(achieved * (r->>'commission_rate')::numeric, 2) else 0 end;
+  select jsonb_build_object('days', count(*) filter (where status = 'work' and check_in is not null), 'off', count(*) filter (where status = 'off'),
+      'late_days', count(*) filter (where late_minutes > 0), 'late_minutes', coalesce(sum(late_minutes), 0), 'break_minutes', coalesce(sum(break_minutes), 0))
+    into att from attendance where user_id = p_user and month_of(day) = m;
+  return jsonb_build_object('month', m, 'target', target, 'achieved', achieved, 'deals', deals,
+    'quotes', (select count(*) from quotes q where q.sales_id = p_user and month_of((q.created_at at time zone 'Africa/Cairo')::date) = m),
+    'quotes_won', (select count(*) from quotes q where q.sales_id = p_user and q.installation_id is not null and month_of((q.created_at at time zone 'Africa/Cairo')::date) = m),
+    'pct', case when target > 0 then round(achieved / target * 100, 1) end,
+    'unlock_at', round(target * (r->>'unlock_share')::numeric, 2), 'unlocked', unlocked, 'commission', comm,
+    'missed', case when not unlocked then round(achieved * (r->>'commission_rate')::numeric, 2) else 0 end,
+    'base', base, 'bonus', bonus, 'deductions', ded, 'salary', base + comm + bonus - ded, 'paid', paid,
+    'remaining', base + comm + bonus - ded - paid, 'attendance', att);
+end $$;
+
+create or replace function att_today(p_user uuid) returns attendance language sql stable security definer set search_path = public as $$
+  select * from attendance where user_id = p_user and day = cairo_today()
+$$;
+
+create or replace function att_check_in() returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('is_sales'); r jsonb := sales_rules(); late int; a attendance := att_today(u.id);
+begin
+  if a.check_in is not null then raise exception 'already_in'; end if;
+  if a.status = 'off' then raise exception 'day_off'; end if;
+  late := greatest(0, floor(extract(epoch from (cairo_now() - (cairo_today() + (r->>'shift_start')::time))) / 60))::int;
+  insert into attendance (user_id, day, check_in, late_minutes) values (u.id, cairo_today(), now(), late)
+  on conflict (user_id, day) do update set check_in = now(), late_minutes = late;
+  if late > 0 then
+    perform notify(key_ids(array['mohamed']), 'late', u.name || ' فتح متأخر ' || late || ' دقيقة', to_char(cairo_now(), 'HH24:MI'), 'sales', null);
+  end if;
+  return jsonb_build_object('ok', true, 'late', late);
+end $$;
+
+create or replace function att_check_out() returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('is_sales'); a attendance := att_today(u.id);
+begin
+  if a.check_in is null or a.check_out is not null then raise exception 'bad_state'; end if;
+  update attendance set check_out = now(), break_start = null,
+    break_minutes = break_minutes + case when break_start is not null then floor(extract(epoch from now() - break_start) / 60)::int else 0 end
+  where id = a.id;
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function att_break(p_start boolean) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('is_sales'); a attendance := att_today(u.id); mins int; lim int := (sales_rules()->>'break_minutes')::int;
+begin
+  if a.check_in is null or a.check_out is not null then raise exception 'bad_state'; end if;
+  if p_start then
+    if a.break_start is not null then raise exception 'bad_state'; end if;
+    update attendance set break_start = now() where id = a.id;
+  else
+    if a.break_start is null then raise exception 'bad_state'; end if;
+    mins := a.break_minutes + floor(extract(epoch from now() - a.break_start) / 60)::int;
+    update attendance set break_start = null, break_minutes = mins where id = a.id;
+    if mins > lim then perform notify(key_ids(array['mohamed']), 'late', u.name || ' البريك ' || mins || ' دقيقة', 'الحد ' || lim || ' دقيقة', 'sales', null); end if;
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function att_set_off(p_user uuid, p_day date, p_off boolean) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager');
+begin
+  insert into attendance (user_id, day, status) values (p_user, p_day, case when p_off then 'off' else 'work' end)
+  on conflict (user_id, day) do update set status = excluded.status;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- The day's numbers, typed by the salesperson (or Mohamed): WhatsApp chats and quotes counted at the start and end of the day.
+create or replace function daily_save(p_user uuid, p_day date, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); who uuid := coalesce(p_user, u.id); d date := coalesce(p_day, cairo_today());
+begin
+  if who <> u.id then perform must('sales_manager');
+  elsif not can(u, 'is_sales') then raise exception 'not_allowed:daily' using errcode = '42501';
+  elsif d < cairo_today() - 1 or d > cairo_today() then raise exception 'not_allowed:old_day' using errcode = '42501'; end if;
+  insert into sales_daily (user_id, day, chats_start, chats_end, quotes_start, quotes_end, calls, visits, followups, pending, lost, note, updated_by)
+  values (who, d, (p->>'chats_start')::int, (p->>'chats_end')::int, (p->>'quotes_start')::int, (p->>'quotes_end')::int, (p->>'calls')::int, (p->>'visits')::int,
+    (p->>'followups')::int, (p->>'pending')::int, (p->>'lost')::int, nullif(p->>'note', ''), u.id)
+  on conflict (user_id, day) do update set chats_start = excluded.chats_start, chats_end = excluded.chats_end, quotes_start = excluded.quotes_start, quotes_end = excluded.quotes_end,
+    calls = excluded.calls, visits = excluded.visits, followups = excluded.followups, pending = excluded.pending, lost = excluded.lost, note = excluded.note,
+    updated_by = u.id, updated_at = now();
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function daily_rows(p_user uuid, f date, t date) returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('day', d.day, 'chats', d.chats_end - d.chats_start, 'quotes', d.quotes_end - d.quotes_start,
+      'chats_start', d.chats_start, 'chats_end', d.chats_end, 'quotes_start', d.quotes_start, 'quotes_end', d.quotes_end,
+      'calls', d.calls, 'visits', d.visits, 'followups', d.followups, 'pending', d.pending, 'lost', d.lost, 'note', d.note,
+      'deals', (select count(*) from installations i where i.sales_id = p_user and (i.created_at at time zone 'Africa/Cairo')::date = d.day and i.status <> 'cancelled'),
+      'app_quotes', (select count(*) from quotes q where q.sales_id = p_user and (q.created_at at time zone 'Africa/Cairo')::date = d.day)) order by d.day desc), '[]')
+  from sales_daily d where d.user_id = p_user and d.day between f and t
+$$;
+
+create or replace function att_rows(p_user uuid, f date, t date) returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('day', a.day, 'status', a.status, 'in', a.check_in, 'out', a.check_out, 'late', a.late_minutes,
+      'break', a.break_minutes, 'on_break', a.break_start is not null) order by a.day desc), '[]')
+  from attendance a where a.user_id = p_user and a.day between f and t
+$$;
+
+create or replace function sales_me(p_month date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('is_sales'); m date := month_of(coalesce(p_month, cairo_today())); a attendance := att_today(u.id);
+begin
+  return jsonb_build_object('stats', sales_month_stats(u.id, m), 'rules', sales_rules(),
+    'today', jsonb_build_object('day', cairo_today(), 'status', a.status, 'in', a.check_in, 'out', a.check_out, 'late', a.late_minutes, 'break', a.break_minutes,
+      'on_break', a.break_start is not null, 'break_since', a.break_start),
+    'daily', daily_rows(u.id, cairo_today() - 6, cairo_today()),
+    'attendance', att_rows(u.id, m, (m + interval '1 month' - interval '1 day')::date));
+end $$;
+
+create or replace function sales_team(p_month date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money'); m date := month_of(coalesce(p_month, cairo_today()));
+begin
+  return jsonb_build_object('month', m, 'can_edit', can(u, 'sales_manager'),
+    'people', (select coalesce(jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name, 'stats', sales_month_stats(s.id, m),
+        'today', (select jsonb_build_object('status', a.status, 'in', a.check_in, 'out', a.check_out, 'late', a.late_minutes, 'on_break', a.break_start is not null)
+          from attendance a where a.user_id = s.id and a.day = cairo_today()),
+        'today_log', (select jsonb_build_object('chats', d.chats_end - d.chats_start, 'quotes', d.quotes_end - d.quotes_start, 'calls', d.calls) from sales_daily d where d.user_id = s.id and d.day = cairo_today()))
+        order by s.name), '[]') from app_users s where s.role = 'sales' and s.active));
+end $$;
+
+create or replace function sales_person(p_user uuid, p_month date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money'); m date := month_of(coalesce(p_month, cairo_today())); e date := (month_of(coalesce(p_month, cairo_today())) + interval '1 month' - interval '1 day')::date;
+begin
+  return jsonb_build_object('id', p_user, 'name', (select name from app_users where id = p_user), 'month', m, 'can_edit', can(u, 'sales_manager'),
+    'stats', sales_month_stats(p_user, m), 'daily', daily_rows(p_user, m, e), 'attendance', att_rows(p_user, m, e),
+    'adjustments', (select coalesce(jsonb_agg(jsonb_build_object('kind', a.kind, 'amount', a.amount, 'note', a.note, 'by', b.name, 'at', a.at) order by a.at desc), '[]')
+      from sales_adjustments a join app_users b on b.id = a.by_user where a.user_id = p_user and a.month = m),
+    'payments', (select coalesce(jsonb_agg(jsonb_build_object('amount', expense_effective(x), 'account', ac.label, 'by', b.name, 'at', x.at) order by x.at desc), '[]')
+      from expenses x join cash_accounts ac on ac.id = x.account_id join app_users b on b.id = x.by_user where x.source = 'salary' and x.link_user = p_user and month_of(x.spent_on) = m),
+    'base', (select base_salary from sales_profiles where user_id = p_user));
+end $$;
+
+create or replace function sales_profile_set(p_user uuid, p_base numeric, p_month date, p_target numeric) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager');
+begin
+  if not exists (select 1 from app_users where id = p_user and role = 'sales') then raise exception 'not_found'; end if;
+  if p_base is not null then insert into sales_profiles (user_id, base_salary) values (p_user, p_base) on conflict (user_id) do update set base_salary = excluded.base_salary; end if;
+  if p_target is not null then insert into sales_targets (user_id, month, target) values (p_user, month_of(coalesce(p_month, cairo_today())), p_target)
+    on conflict (user_id, month) do update set target = excluded.target; end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function sales_adjust(p_user uuid, p_month date, p_kind text, p_amount numeric, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager');
+begin
+  if p_kind not in ('deduction', 'bonus') then raise exception 'bad_state'; end if;
+  if coalesce(p_amount, 0) <= 0 then raise exception 'amount_required'; end if;
+  if coalesce(trim(p_note), '') = '' then raise exception 'reason_required'; end if;
+  insert into sales_adjustments (user_id, month, kind, amount, note, by_user) values (p_user, month_of(coalesce(p_month, cairo_today())), p_kind, p_amount, trim(p_note), u.id);
+  perform notify(array[p_user], 'salary', case p_kind when 'bonus' then 'مكافأة ' else 'خصم ' end || money_txt(p_amount) || ' جنيه', trim(p_note), 'sales', null);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Paying a salary: whoever actually pays chooses his own account; it becomes an expense for the month it belongs to.
+create or replace function sales_pay(p_user uuid, p_month date, p_amount numeric, p_account bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); m date := month_of(coalesce(p_month, cairo_today())); n text;
+begin
+  select name into n from app_users where id = p_user and role = 'sales';
+  if n is null then raise exception 'not_found'; end if;
+  perform expense_write(u, p_account, p_amount, 'مرتبات سيلز', 'مرتب ' || n || ' — شهر ' || to_char(m, 'MM/YYYY'), m, 'employee', null, p_user, 'salary');
+  perform notify(array[p_user], 'salary', 'اتصرف لك ' || money_txt(p_amount) || ' جنيه', 'مرتب شهر ' || to_char(m, 'MM/YYYY'), 'sales', null);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── technicians ─────────────
+create or replace function tech_wage(p_tech bigint, p_week date) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce((select daily_wage from tech_week_wages where tech_id = p_tech and week_start = p_week), (select daily_wage from technicians where id = p_tech))
+$$;
+create or replace function tech_gross(p_tech bigint, p_week date) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce(sum((case when d.status = 'present' then 1 else 0 end + d.overtime - d.deduction) * tech_wage(p_tech, p_week)), 0)
+  from tech_days d where d.tech_id = p_tech and d.day between p_week and p_week + 6
+$$;
+-- What is still owed for a week, carrying everything before it: a negative balance moves to the next week by itself.
+create or replace function tech_remaining(p_tech bigint, p_week date) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce((select sum(tech_gross(p_tech, w)) from (select distinct week_start_of(day) w from tech_days where tech_id = p_tech and day <= p_week + 6) x), 0)
+       - coalesce((select sum(amount) from tech_money where tech_id = p_tech and week_start <= p_week), 0)
+$$;
+
+create or replace function tech_week(p_start date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money'); w date := week_start_of(coalesce(p_start, cairo_today())); can_edit boolean := can(u, 'techs');
+begin
+  return jsonb_build_object('starts_on', w, 'ends_on', w + 6, 'can_edit', can_edit, 'can_pay', can(u, 'collect'),
+    'closed', exists (select 1 from weeks where starts_on = w and status = 'closed'),
+    'days', (select jsonb_agg(to_char(w + g, 'YYYY-MM-DD') order by g) from generate_series(0, 6) g),
+    'techs', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'phone', t.phone, 'active', t.active,
+        'wage', tech_wage(t.id, w), 'gross', tech_gross(t.id, w),
+        'carried', tech_remaining(t.id, w - 7),
+        'advances', (select coalesce(sum(amount), 0) from tech_money where tech_id = t.id and week_start = w and kind = 'advance'),
+        'paid', (select coalesce(sum(amount), 0) from tech_money where tech_id = t.id and week_start = w and kind = 'pay'),
+        'remaining', tech_remaining(t.id, w),
+        'cells', case when can_edit then (select coalesce(jsonb_object_agg(to_char(d.day, 'YYYY-MM-DD'), jsonb_build_object('s', d.status, 'o', d.overtime, 'd', d.deduction, 'n', d.note)), '{}')
+          from tech_days d where d.tech_id = t.id and d.day between w and w + 6) end,
+        'days', case when can_edit then (select count(*) from tech_days d where d.tech_id = t.id and d.day between w and w + 6 and d.status = 'present') end,
+        'unset', case when can_edit then greatest(0, (least(w + 6, cairo_today()) - w + 1) - (select count(*) from tech_days d where d.tech_id = t.id and d.day between w and least(w + 6, cairo_today()) and d.status is not null)) end)
+        order by t.active desc, t.name), '[]')
+      from technicians t where t.active or exists (select 1 from tech_days d where d.tech_id = t.id and d.day between w and w + 6)));
+end $$;
+
+-- One technician: his week day by day with dates, the week's summary, and the weeks before it.
+create or replace function tech_detail(p_tech bigint, p_start date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('techs'); t technicians; w date := week_start_of(coalesce(p_start, cairo_today()));
+begin
+  select * into t from technicians where id = p_tech;
+  if not found then raise exception 'not_found'; end if;
+  return jsonb_build_object('id', t.id, 'name', t.name, 'phone', t.phone, 'daily_wage', t.daily_wage, 'active', t.active,
+    'starts_on', w, 'ends_on', w + 6, 'wage', tech_wage(t.id, w), 'can_pay', can(u, 'collect'),
+    'closed', exists (select 1 from weeks where starts_on = w and status = 'closed'),
+    'days', (select jsonb_agg(jsonb_build_object('day', g::date, 'status', d.status, 'overtime', coalesce(d.overtime, 0), 'deduction', coalesce(d.deduction, 0), 'note', d.note,
+        'earned', (case when d.status = 'present' then 1 else 0 end + coalesce(d.overtime, 0) - coalesce(d.deduction, 0)) * tech_wage(t.id, w),
+        'future', g::date > cairo_today()) order by g)
+      from generate_series(w, w + 6, interval '1 day') g left join tech_days d on d.tech_id = t.id and d.day = g::date),
+    'summary', (select jsonb_build_object('present', count(*) filter (where status = 'present'), 'absent', count(*) filter (where status = 'absent'),
+        'unpaid', count(*) filter (where status = 'unpaid'), 'overtime', coalesce(sum(overtime), 0), 'deduction', coalesce(sum(deduction), 0))
+      from tech_days where tech_id = t.id and day between w and w + 6),
+    'gross', tech_gross(t.id, w), 'carried', tech_remaining(t.id, w - 7), 'remaining', tech_remaining(t.id, w),
+    'money', (select coalesce(jsonb_agg(jsonb_build_object('kind', m.kind, 'amount', m.amount, 'by', b.name, 'at', m.at, 'day', e.spent_on) order by m.at), '[]')
+      from tech_money m join app_users b on b.id = m.by_user left join expenses e on e.id = m.expense_id where m.tech_id = t.id and m.week_start = w),
+    'history', (select coalesce(jsonb_agg(jsonb_build_object('starts_on', x.w, 'gross', tech_gross(t.id, x.w),
+        'advances', (select coalesce(sum(amount), 0) from tech_money where tech_id = t.id and week_start = x.w and kind = 'advance'),
+        'paid', (select coalesce(sum(amount), 0) from tech_money where tech_id = t.id and week_start = x.w and kind = 'pay'),
+        'remaining', tech_remaining(t.id, x.w), 'days', (select count(*) from tech_days where tech_id = t.id and day between x.w and x.w + 6 and status = 'present')) order by x.w desc), '[]')
+      from (select distinct week_start_of(day) w from tech_days where tech_id = t.id and day < w
+            union select week_start from tech_money where tech_id = t.id and week_start < w order by 1 desc limit 12) x));
+end $$;
+
+create or replace function tech_save(p_id bigint, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('techs'); tid bigint := p_id;
+begin
+  if coalesce(trim(p->>'name'), '') = '' or (p->>'daily_wage') is null then raise exception 'name_amount_required'; end if;
+  if tid is null then
+    insert into technicians (name, phone, daily_wage) values (trim(p->>'name'), nullif(p->>'phone', ''), (p->>'daily_wage')::numeric) returning id into tid;
+  else
+    update technicians set name = trim(p->>'name'), phone = nullif(p->>'phone', ''), daily_wage = (p->>'daily_wage')::numeric,
+      active = coalesce((p->>'active')::boolean, active) where id = tid;
+  end if;
+  return jsonb_build_object('id', tid);
+end $$;
+
+create or replace function tech_day_set(p_tech bigint, p_day date, p_status text, p_overtime numeric, p_deduction numeric, p_note text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('techs'); w date := week_start_of(p_day);
+begin
+  if exists (select 1 from weeks where starts_on = w and status = 'closed') and not can(u, 'owner') then raise exception 'week_closed'; end if;
+  -- the wage of that week is fixed the first time the week is touched
+  insert into tech_week_wages (tech_id, week_start, daily_wage) select p_tech, w, daily_wage from technicians where id = p_tech on conflict do nothing;
+  insert into tech_days (tech_id, day, status, overtime, deduction, note, updated_by)
+  values (p_tech, p_day, nullif(p_status, ''), coalesce(p_overtime, 0), coalesce(p_deduction, 0), nullif(trim(p_note), ''), u.id)
+  on conflict (tech_id, day) do update set status = excluded.status, overtime = excluded.overtime, deduction = excluded.deduction, note = excluded.note, updated_by = u.id, updated_at = now();
+  return jsonb_build_object('ok', true, 'gross', tech_gross(p_tech, w));
+end $$;
+
+-- An advance is real money the technician received that day; it comes out of the payer's custody at once and off his week.
+create or replace function tech_money_add(p_tech bigint, p_kind text, p_day date, p_amount numeric, p_account bigint) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); t technicians; w date := week_start_of(coalesce(p_day, cairo_today())); eid bigint;
+begin
+  select * into t from technicians where id = p_tech;
+  if not found then raise exception 'not_found'; end if;
+  if p_kind not in ('advance', 'pay') then raise exception 'bad_state'; end if;
+  eid := expense_write(u, p_account, p_amount, case p_kind when 'advance' then 'سلف فنيين' else 'يوميات فنيين' end,
+    case p_kind when 'advance' then 'سلفة ' else 'قبض أسبوع ' || to_char(w, 'DD/MM') || ' — ' end || t.name,
+    case p_kind when 'advance' then coalesce(p_day, cairo_today()) else w + 6 end, 'technician', t.id, null, case p_kind when 'advance' then 'tech_advance' else 'tech_pay' end);
+  insert into tech_money (tech_id, week_start, kind, amount, expense_id, by_user) values (p_tech, w, p_kind, p_amount, eid, u.id);
+  return jsonb_build_object('ok', true, 'remaining', tech_remaining(p_tech, w));
+end $$;
+
+create or replace function collections_recent(p_from date default null, p_to date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('see_money'); f date := coalesce(p_from, cairo_today() - 13); t date := coalesce(p_to, cairo_today());
+begin
+  return jsonb_build_object('total', (select coalesce(sum(case when c.kind = 'refund' then -c.amount else c.amount end), 0) from collections c where (c.at at time zone 'Africa/Cairo')::date between f and t),
+    'items', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'kind', c.kind, 'amount', case when c.kind = 'refund' then -c.amount else c.amount end, 'at', c.at,
+      'by', b.name, 'account', a.label, 'code', i.code, 'customer', i.customer_name, 'installation_id', i.id) order by c.at desc), '[]')
+    from collections c join installations i on i.id = c.installation_id join app_users b on b.id = c.by_user join cash_accounts a on a.id = c.account_id
+    where (c.at at time zone 'Africa/Cairo')::date between f and t));
+end $$;
+
+-- ───────────── quotes made inside the app ─────────────
+-- Recorded the moment the PDF is downloaded or sent; it counts on the salesperson's page.
+create or replace function quote_log(p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sell'); q quotes; v_sig text := md5(coalesce(p->>'kind', '') || '|' || coalesce(p->>'customer', '') || '|' || coalesce(p->>'phone', '') || '|' || coalesce(p->>'total', '') || '|' || coalesce((p->'items')::text, ''));
+begin
+  if coalesce(p->>'kind', '') not in ('simple', '3d') then raise exception 'bad_state'; end if;
+  select * into q from quotes where sales_id = u.id and quotes.sig = v_sig and created_at > now() - interval '12 hours';
+  if found then return jsonb_build_object('id', q.id, 'code', q.code, 'again', true); end if;
+  insert into quotes (kind, sales_id, customer_name, customer_phone, total, items, sig)
+  values (p->>'kind', u.id, nullif(trim(p->>'customer'), ''), nullif(norm_phone(p->>'phone'), ''), coalesce((p->>'total')::numeric, 0), coalesce(p->'items', '[]'), v_sig)
+  returning * into q;
+  return jsonb_build_object('id', q.id, 'code', q.code, 'again', false);
+end $$;
+
+create or replace function quotes_list(p_q text default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('sell'); s text := lower(coalesce(trim(p_q), ''));
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', q.id, 'code', q.code, 'kind', q.kind, 'customer', q.customer_name, 'phone', q.customer_phone, 'total', q.total,
+      'items', q.items, 'sales', b.name, 'at', q.created_at, 'installation_id', q.installation_id, 'installation', i.code, 'installation_status', i.status) order by q.created_at desc)
+    from (select * from quotes where (can(u, 'manage') or sales_id = u.id)
+            and (s = '' or lower(coalesce(customer_name, '') || coalesce(customer_phone, '') || code) like '%' || s || '%') order by created_at desc limit 200) q
+    join app_users b on b.id = q.sales_id left join installations i on i.id = q.installation_id), '[]');
+end $$;
+
+create or replace function quote_link(p_quote bigint, p_installation bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sell'); q quotes; i installations;
+begin
+  select * into q from quotes where id = p_quote;
+  select * into i from installations where id = p_installation;
+  if q.id is null or i.id is null or not (can(u, 'manage') or (q.sales_id = u.id and i.sales_id = u.id)) then raise exception 'not_found'; end if;
+  update quotes set installation_id = p_installation where id = p_quote;
+  update installations set quote_ref = q.code, quote_sent = true where id = p_installation and coalesce(quote_ref, '') = '';
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── reminders, run when anyone opens the app (and daily by the server if pg_cron is on) ─────────────
+create or replace function reminders_run() returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); mins int := coalesce((setting('reminders', '{}')->>'transfer_minutes')::int, 60); t record; n int := 0; last date;
+begin
+  for t in select tr.*, a2.holder_id rcv from transfers tr join cash_accounts a2 on a2.id = tr.to_account
+    where tr.status = 'pending' and now() - coalesce(tr.reminded_at, tr.created_at) > make_interval(mins => mins) loop
+    perform notify(array[t.rcv], 'transfer_in', 'لسه مستني تأكيدك: تحويل ' || money_txt(t.amount) || ' جنيه', 'اضغط «استلمت» لو وصلك', 'transfer', t.id);
+    perform notify(array[t.by_user], 'transfer_out', 'التحويل لسه ما اتأكدش', money_txt(t.amount) || ' جنيه', 'transfer', t.id);
+    update transfers set reminded_at = now() where id = t.id; n := n + 1;
+  end loop;
+  last := nullif(setting('reminders_day', '""') #>> '{}', '')::date;
+  if last is distinct from cairo_today() then
+    insert into settings (key, value) values ('reminders_day', to_jsonb(cairo_today()::text)) on conflict (key) do update set value = excluded.value;
+    perform remind_open_tickets();
+    perform dues_refresh();
+    perform notify(mgmt_ids(), 'obligation', 'التزام مستحق: ' || o.name, money_txt(d.amount - due_paid(d.id)) || ' جنيه — ' || to_char(d.due_on, 'DD/MM'), 'obligation', d.id)
+      from obligation_dues d join obligations o on o.id = d.obligation_id where d.status = 'open' and o.status = 'active' and d.due_on <= cairo_today();
+  end if;
+  return jsonb_build_object('transfers', n);
+end $$;
+
+-- Every new table keeps history and refuses deletes, like the first ones.
+do $$ declare t text; begin
+  foreach t in array array['expenses', 'transfers', 'reserve_requests', 'reserve_votes', 'corrections', 'partner_entries', 'obligations', 'suppliers', 'products',
+    'purchase_invoices', 'supplier_pay_requests', 'supplier_payments', 'stock_moves', 'weeks', 'week_counts', 'sales_adjustments', 'technicians', 'tech_days', 'tech_money', 'attendance', 'sales_targets', 'sales_profiles', 'quotes'] loop
+    execute format('create trigger audit_%1$s after insert or update or delete on %1$I for each row execute function audit_trigger()', t);
+  end loop;
+  foreach t in array array['expenses', 'transfers', 'reserve_requests', 'reserve_votes', 'corrections', 'partner_entries', 'suppliers', 'purchase_invoices', 'purchase_lines',
+    'supplier_pay_requests', 'supplier_payments', 'stock_moves', 'weeks', 'week_counts', 'sales_adjustments', 'tech_money', 'attendance', 'sales_daily', 'quotes'] loop
+    execute format('create trigger keep_%1$s before delete on %1$I for each row execute function no_delete()', t);
+  end loop;
+end $$;
+
+
+-- ===== 40_first_setup.sql =====
+-- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
+-- Before running: put the email Mana will sign up with in place of OWNER_EMAIL. The first sign-up with
+-- that email becomes the owner; everyone else waits for his approval inside the app.
+insert into settings (key, value) values
+ ('owner_email', '"OWNER_EMAIL"'),
+ ('warranty', '{"years": 3}'),
+ -- Placeholder rates until the partners decide them; the app labels them as such while "demo" is true.
+ ('loyalty', '{"demo": true, "point_value_egp": 0.8, "include_transport": false,
+   "tiers": {"member": {"label": "Partner", "start_rate": 0.05}, "gold": {"label": "Gold", "start_rate": 0.07}, "black": {"label": "Black", "start_rate": 0.10}},
+   "stages": [{"min_devices": 0, "rate": 0.05}, {"min_devices": 5, "rate": 0.06}, {"min_devices": 10, "rate": 0.07}]}'),
+ ('company', '{"whatsapp": "201062359550", "name": "Seven Air"}')
+on conflict (key) do nothing;
+insert into cash_accounts (holder_id, method, label, kind)
+select null, 'cash', 'احتياطي الشركة', 'reserve' where not exists (select 1 from cash_accounts where kind = 'reserve');
+
+-- Daily reminder for open service requests at 10am Cairo (08:00 UTC). Needs the pg_cron extension
+-- (Database → Extensions → pg_cron). Safe to skip; the requests stay red in the app either way.
+-- select cron.schedule('seven-open-tickets', '0 8 * * *', 'select remind_open_tickets()');
+
+
+-- ===== 90_grants.sql =====
+-- Runs last. Nothing is reachable directly: tables are closed and only the listed functions open.
+do $$ declare t text; begin
+  for t in select tablename from pg_tables where schemaname = 'public' loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on public.%I from anon, authenticated', t);
+  end loop;
+end $$;
+
+-- ───────────── who may call what ─────────────
+-- Supabase grants every new function to anon and authenticated by default, so take it all back first,
+-- then open only the functions the app calls. Helpers like notify() stay closed.
+revoke execute on all functions in schema public from public, anon, authenticated;
+do $$ declare f text; begin
+  foreach f in array array['app_me()', 'installations_list(date, date, text)', 'installation_get(bigint)', 'installation_save(bigint, jsonb)',
+    'installation_status(bigint, text, text, date, text)', 'installation_location_ok(bigint)', 'installation_comment(bigint, text)', 'installation_team_text(bigint)',
+    'collection_record(bigint, text, numeric, bigint, text)', 'discount_request(bigint, numeric, text)', 'discount_decide(bigint, boolean)',
+    'refund_record(bigint, numeric, bigint, text)', 'warranty_activate(bigint, text, boolean)', 'warranty_new_code(bigint)', 'warranty_suspend(bigint, boolean, text)',
+    'tickets_list(text)', 'ticket_update(bigint, text, text)', 'engineers_list(text)', 'engineer_get(bigint)', 'engineer_save(bigint, jsonb)',
+    'engineer_new_pin(bigint)', 'installation_link_engineer(bigint, bigint)', 'payout_request_admin(bigint, text)', 'payout_confirm(bigint, text)',
+    'payout_pay(bigint, bigint)', 'payout_reject(bigint, text)', 'payouts_list(text)', 'accounts_list()', 'my_accounts()', 'dashboard(date, date)',
+    'notifications_list(int)', 'notifications_read()', 'settings_get()', 'settings_set(text, jsonb)', 'users_list()',
+    'my_status()', 'staff_join(text, text)', 'team_list()', 'team_set(uuid, text, text, boolean)',
+    -- accounts side
+    'money_overview()', 'holder_view(text)', 'account_add(text, text, text)', 'opening_set(bigint, numeric, text)', 'reserve_location_set(text)',
+    'expense_categories()', 'expense_add(bigint, numeric, text, text, date, text, bigint)', 'expenses_list(date, date)',
+    'transfer_fee(text, numeric)', 'transfer_create(bigint, bigint, numeric, boolean, text)', 'transfer_confirm(bigint)', 'transfer_cancel(bigint, text)', 'transfers_list(text)',
+    'reserve_request_create(text, numeric, text, bigint, bigint)', 'reserve_vote(bigint, boolean, text)', 'reserve_execute(bigint)', 'reserve_view()',
+    'correction_request(bigint, numeric, text)', 'correction_decide(bigint, boolean)', 'corrections_list(text)',
+    'partners_accounts()', 'partner_money(text, text, numeric, bigint, text)', 'partner_opening(text, numeric, text)',
+    'obligations_view()', 'obligation_save(bigint, jsonb)', 'obligation_decide(bigint, text)', 'due_pay(bigint, numeric, bigint)', 'due_skip(bigint)',
+    'products_list()', 'product_save(bigint, jsonb)', 'stock_opening(bigint, numeric, numeric)', 'stock_adjust(bigint, numeric, text)', 'product_moves(bigint)',
+    'installation_items_set(bigint, jsonb)',
+    'suppliers_list()', 'supplier_get(bigint)', 'supplier_save(bigint, jsonb)', 'invoice_add(bigint, jsonb)', 'pay_request_create(bigint, numeric, text)',
+    'pay_request_decide(bigint, boolean, numeric)', 'pay_request_execute(bigint, numeric, bigint, text)', 'pay_request_close(bigint)',
+    'week_get(date)', 'weeks_list()', 'week_count(date, bigint, numeric)', 'week_settle_count(bigint)', 'week_close(date, numeric, jsonb, numeric, bigint, text)',
+    'att_check_in()', 'att_check_out()', 'att_break(boolean)', 'att_set_off(uuid, date, boolean)', 'daily_save(uuid, date, jsonb)',
+    'sales_me(date)', 'sales_team(date)', 'sales_person(uuid, date)', 'sales_profile_set(uuid, numeric, date, numeric)', 'sales_adjust(uuid, date, text, numeric, text)',
+    'sales_pay(uuid, date, numeric, bigint)',
+    'tech_week(date)', 'tech_save(bigint, jsonb)', 'tech_day_set(bigint, date, text, numeric, numeric, text)', 'tech_money_add(bigint, text, date, numeric, bigint)',
+    'reminders_run()', 'collections_recent(date, date)', 'quote_log(jsonb)', 'quotes_list(text)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)'] loop
+    execute 'grant execute on function ' || f || ' to authenticated';
+  end loop;
+  foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)'] loop
+    execute 'grant execute on function ' || f || ' to anon, authenticated';
+  end loop;
+end $$;
+grant usage on schema public to anon, authenticated;
