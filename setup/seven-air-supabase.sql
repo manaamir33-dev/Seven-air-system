@@ -621,6 +621,13 @@ create table other_income (
   at timestamptz not null default now()
 );
 
+-- Openings for a system that started in the middle of a month and a week:
+-- what a salesperson had already achieved, closed and been paid this month, and what was owed to a technician before.
+alter table sales_targets alter column target set default 0;
+alter table sales_targets add column opening_achieved numeric(14, 2) not null default 0,
+  add column opening_deals int not null default 0, add column opening_paid numeric(14, 2) not null default 0;
+alter table technicians add column opening_balance numeric(14, 2) not null default 0;   -- + we owed him before the system, − he owed us
+
 
 -- ===== 20_logic.sql =====
 -- Seven Air operating system: every rule lives here, on the server.
@@ -2582,15 +2589,18 @@ create or replace function cairo_now() returns timestamp language sql stable as 
 
 create or replace function sales_month_stats(p_user uuid, p_month date) returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare r jsonb := sales_rules(); m date := month_of(p_month); target numeric; achieved numeric; deals int; base numeric; bonus numeric; ded numeric; paid numeric;
-  unlocked boolean; comm numeric; att jsonb; late jsonb; late_day numeric; comm_cut numeric;
+  unlocked boolean; comm numeric; att jsonb; late jsonb; late_day numeric; comm_cut numeric; op_ach numeric; op_deals int; op_paid numeric;
 begin
-  select coalesce((select t.target from sales_targets t where t.user_id = p_user and t.month = m), 0) into target;
+  select coalesce(t.target, 0), coalesce(t.opening_achieved, 0), coalesce(t.opening_deals, 0), coalesce(t.opening_paid, 0) into target, op_ach, op_deals, op_paid
+    from (select 1) x left join sales_targets t on t.user_id = p_user and t.month = m;
   select coalesce(sum((inst_money(i.id)->>'paid')::numeric), 0), count(*) into achieved, deals from installations i
     where i.sales_id = p_user and i.collected_at is not null and month_of((i.collected_at at time zone 'Africa/Cairo')::date) = m;
+  -- what he had already done this month before the system started counts the same
+  achieved := achieved + op_ach; deals := deals + op_deals;
   select coalesce((select base_salary from sales_profiles where user_id = p_user), 0) into base;
   select coalesce(sum(amount) filter (where kind = 'bonus'), 0), coalesce(sum(amount) filter (where kind = 'deduction'), 0) into bonus, ded
     from sales_adjustments where user_id = p_user and month = m;
-  select coalesce(sum(expense_effective(e)), 0) into paid from expenses e where e.source = 'salary' and e.link_user = p_user and month_of(e.spent_on) = m;
+  select coalesce(sum(expense_effective(e)), 0) + op_paid into paid from expenses e where e.source = 'salary' and e.link_user = p_user and month_of(e.spent_on) = m;
   -- the commission opens only past half the month's target, then it is on everything collected that month
   unlocked := target > 0 and achieved > target * (r->>'unlock_share')::numeric;
   comm := case when unlocked then round(achieved * (r->>'commission_rate')::numeric, 2) else 0 end;
@@ -2606,6 +2616,7 @@ begin
       'early_days', count(*) filter (where early_minutes > 0))
     into att from attendance where user_id = p_user and month_of(day) = m;
   return jsonb_build_object('month', m, 'target', target, 'achieved', achieved, 'deals', deals,
+    'opening', jsonb_build_object('achieved', op_ach, 'deals', op_deals, 'paid', op_paid),
     'quotes', (select count(*) from quotes q where q.sales_id = p_user and month_of((q.created_at at time zone 'Africa/Cairo')::date) = m),
     'quotes_won', (select count(*) from quotes q where q.sales_id = p_user and q.installation_id is not null and month_of((q.created_at at time zone 'Africa/Cairo')::date) = m),
     'pct', case when target > 0 then round(achieved / target * 100, 1) end,
@@ -2803,6 +2814,20 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+-- The system started mid-month: what each salesperson had already collected, closed and been paid this month.
+create or replace function sales_opening_set(p_user uuid, p_month date, p_achieved numeric, p_deals int, p_paid numeric) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager'); m date := month_of(coalesce(p_month, cairo_today()));
+begin
+  if not exists (select 1 from app_users where id = p_user and role = 'sales') then raise exception 'not_found'; end if;
+  if coalesce(p_achieved, 0) < 0 or coalesce(p_deals, 0) < 0 or coalesce(p_paid, 0) < 0 then raise exception 'bad_state'; end if;
+  insert into sales_targets (user_id, month, opening_achieved, opening_deals, opening_paid) values (p_user, m, coalesce(p_achieved, 0), coalesce(p_deals, 0), coalesce(p_paid, 0))
+  on conflict (user_id, month) do update set opening_achieved = excluded.opening_achieved, opening_deals = excluded.opening_deals, opening_paid = excluded.opening_paid;
+  perform notify(partner_ids(), 'sales', 'رصيد افتتاحي لـ ' || (select name from app_users where id = p_user) || ' — ' || to_char(m, 'MM/YYYY'),
+    'محقق ' || money_txt(coalesce(p_achieved, 0)) || '، ' || coalesce(p_deals, 0) || ' تركيبة، اتصرفله ' || money_txt(coalesce(p_paid, 0)) || ' — ' || u.name, 'sales', null);
+  return jsonb_build_object('ok', true);
+end $$;
+
 create or replace function sales_adjust(p_user uuid, p_month date, p_kind text, p_amount numeric, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
 declare u app_users := must('sales_manager');
 begin
@@ -2835,7 +2860,8 @@ create or replace function tech_gross(p_tech bigint, p_week date) returns numeri
 $$;
 -- What is still owed for a week, carrying everything before it: a negative balance moves to the next week by itself.
 create or replace function tech_remaining(p_tech bigint, p_week date) returns numeric language sql stable security definer set search_path = public as $$
-  select coalesce((select sum(tech_gross(p_tech, w)) from (select distinct week_start_of(day) w from tech_days where tech_id = p_tech and day <= p_week + 6) x), 0)
+  select coalesce((select opening_balance from technicians where id = p_tech), 0)
+       + coalesce((select sum(tech_gross(p_tech, w)) from (select distinct week_start_of(day) w from tech_days where tech_id = p_tech and day <= p_week + 6) x), 0)
        - coalesce((select sum(amount) from tech_money where tech_id = p_tech and week_start <= p_week), 0)
 $$;
 
@@ -2845,7 +2871,7 @@ begin
   return jsonb_build_object('starts_on', w, 'ends_on', w + 6, 'can_edit', can_edit, 'can_pay', can(u, 'collect'),
     'closed', exists (select 1 from weeks where starts_on = w and status = 'closed'),
     'days', (select jsonb_agg(to_char(w + g, 'YYYY-MM-DD') order by g) from generate_series(0, 6) g),
-    'techs', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'phone', t.phone, 'active', t.active,
+    'techs', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'phone', t.phone, 'active', t.active, 'opening', t.opening_balance,
         'wage', tech_wage(t.id, w), 'gross', tech_gross(t.id, w),
         'carried', tech_remaining(t.id, w - 7),
         'advances', (select coalesce(sum(amount), 0) from tech_money where tech_id = t.id and week_start = w and kind = 'advance'),
@@ -2865,7 +2891,7 @@ declare u app_users := must('techs'); t technicians; w date := week_start_of(coa
 begin
   select * into t from technicians where id = p_tech;
   if not found then raise exception 'not_found'; end if;
-  return jsonb_build_object('id', t.id, 'name', t.name, 'phone', t.phone, 'daily_wage', t.daily_wage, 'active', t.active,
+  return jsonb_build_object('id', t.id, 'name', t.name, 'phone', t.phone, 'daily_wage', t.daily_wage, 'active', t.active, 'opening', t.opening_balance,
     'starts_on', w, 'ends_on', w + 6, 'wage', tech_wage(t.id, w), 'can_pay', can(u, 'collect'),
     'closed', exists (select 1 from weeks where starts_on = w and status = 'closed'),
     'days', (select jsonb_agg(jsonb_build_object('day', g::date, 'status', d.status, 'overtime', coalesce(d.overtime, 0), 'deduction', coalesce(d.deduction, 0), 'note', d.note,
@@ -2891,10 +2917,16 @@ declare u app_users := must('techs'); tid bigint := p_id;
 begin
   if coalesce(trim(p->>'name'), '') = '' or (p->>'daily_wage') is null then raise exception 'name_amount_required'; end if;
   if tid is null then
-    insert into technicians (name, phone, daily_wage) values (trim(p->>'name'), nullif(p->>'phone', ''), (p->>'daily_wage')::numeric) returning id into tid;
+    insert into technicians (name, phone, daily_wage, opening_balance) values (trim(p->>'name'), nullif(p->>'phone', ''), (p->>'daily_wage')::numeric,
+      coalesce(nullif(p->>'opening_balance', '')::numeric, 0)) returning id into tid;
   else
     update technicians set name = trim(p->>'name'), phone = nullif(p->>'phone', ''), daily_wage = (p->>'daily_wage')::numeric,
       active = coalesce((p->>'active')::boolean, active) where id = tid;
+    -- what we owed him before the system (or he owed us); every change reaches the partners
+    if nullif(p->>'opening_balance', '') is not null then
+      update technicians set opening_balance = (p->>'opening_balance')::numeric where id = tid and opening_balance <> (p->>'opening_balance')::numeric;
+      if found then perform notify(partner_ids(), 'tech', 'رصيد سابق للفني ' || trim(p->>'name'), money_txt((p->>'opening_balance')::numeric) || ' جنيه — ' || u.name, 'tech', tid); end if;
+    end if;
   end if;
   return jsonb_build_object('id', tid);
 end $$;
@@ -3071,7 +3103,7 @@ do $$ declare f text; begin
     'week_get(date)', 'weeks_list()', 'week_count(date, bigint, numeric)', 'week_settle_count(bigint)', 'week_close(date, numeric, jsonb, numeric, bigint, text)',
     'att_check_in()', 'att_check_out()', 'att_break(boolean)', 'att_set_off(uuid, date, boolean)', 'daily_save(uuid, date, jsonb)',
     'sales_me(date)', 'sales_team(date)', 'sales_person(uuid, date)', 'sales_profile_set(uuid, numeric, date, numeric)', 'sales_adjust(uuid, date, text, numeric, text)',
-    'sales_pay(uuid, date, numeric, bigint)', 'late_meeting(bigint, text)', 'late_waive(bigint, text)', 'income_add(bigint, numeric, text, text, text, date)', 'debt_pay(bigint, numeric, bigint, text, numeric, text)',
+    'sales_pay(uuid, date, numeric, bigint)', 'late_meeting(bigint, text)', 'late_waive(bigint, text)', 'income_add(bigint, numeric, text, text, text, date)', 'sales_opening_set(uuid, date, numeric, integer, numeric)', 'debt_pay(bigint, numeric, bigint, text, numeric, text)',
     'tech_week(date)', 'tech_save(bigint, jsonb)', 'tech_day_set(bigint, date, text, numeric, numeric, text)', 'tech_money_add(bigint, text, date, numeric, bigint)',
     'reminders_run()', 'collections_recent(date, date)', 'quote_log(jsonb)', 'quotes_list(text)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
