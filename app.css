@@ -421,3 +421,14 @@ details.card summary::-webkit-details-marker { display: none; }
 button.kv { color: inherit; text-align: start; }
 .owed { margin: -2px 0 8px; padding: 8px 12px; border-radius: 12px; background: rgba(255, 255, 255, .04); font-size: 13.5px; }
 .owed > div { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; color: var(--text2); }
+.in.pct { width: 58px; padding: 8px 8px; text-align: center; height: 38px; }
+.card.late.inv { border-color: rgba(238, 93, 103, .45); }
+.meet { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; padding: 9px 11px; border-radius: 12px; background: rgba(80, 200, 140, .08); color: #BDEBD3; font-size: 13px; line-height: 1.5; }
+.meet.open { background: rgba(233, 178, 92, .08); color: #F2C985; }
+.meet svg { flex: none; margin-top: 3px; }
+.codebox { padding: 22px 18px; border-radius: var(--r-lg); background: var(--glass); border: 1px solid var(--line); }
+.codebox h2 { font-size: 19px; font-weight: 600; }
+.codebox p { color: var(--text2); font-size: 13.5px; margin: 6px 0 16px; line-height: 1.6; }
+.codein { text-align: center; font-size: 21px; letter-spacing: .14em; font-weight: 600; height: 60px; text-transform: uppercase; }
+.codein.bad { border-color: rgba(238, 93, 103, .7); }
+.codeerr { color: #FFB3B8; font-size: 13.5px; margin-top: 8px; text-align: center; }
