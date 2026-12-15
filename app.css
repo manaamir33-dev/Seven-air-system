@@ -432,3 +432,5 @@ button.kv { color: inherit; text-align: start; }
 .codein { text-align: center; font-size: 21px; letter-spacing: .14em; font-weight: 600; height: 60px; text-transform: uppercase; }
 .codein.bad { border-color: rgba(238, 93, 103, .7); }
 .codeerr { color: #FFB3B8; font-size: 13.5px; margin-top: 8px; text-align: center; }
+.codeshow { text-align: center; font-size: 26px; font-weight: 700; letter-spacing: .12em; padding: 22px 10px; border-radius: var(--r-lg); background: rgba(255, 255, 255, .06); border: 1px dashed rgba(255, 255, 255, .25); user-select: all; }
+.codeshow { text-align: center; font-size: 26px; font-weight: 700; letter-spacing: .12em; padding: 22px 10px; border-radius: var(--r-lg); background: rgba(255, 255, 255, .06); border: 1px dashed rgba(255, 255, 255, .25); user-select: all; }

@@ -3007,3 +3007,85 @@ do $$ declare f text; begin
   end loop;
 end $$;
 grant usage on schema public to anon, authenticated;
+
+
+-- ===== 95_live_auth.sql =====
+-- Real server only (Supabase), after 90_grants.sql.
+-- Everyone signs in with a personal code and nothing else. The code is the password; the sign-in email is made from the code,
+-- so nobody sees a list of accounts and nobody can guess one. Only the owner hands out codes, and only he can change one.
+
+create or replace function code_norm(c text) returns text language sql immutable as $$
+  select upper(regexp_replace(coalesce(c, ''), '[^A-Za-z0-9]', '', 'g'))
+$$;
+
+-- The app makes the same address from the typed code (sha-256 of "seven-air:" + the code, first 24 hex characters).
+create or replace function code_email(norm text) returns text language sql immutable set search_path = public, extensions as $$
+  select 'u' || substr(encode(extensions.digest(convert_to('seven-air:' || norm, 'UTF8'), 'sha256'), 'hex'), 1, 24) || '@codes.sevenair.app'
+$$;
+
+-- SA-XXXX-XXXX from 31 letters and digits that can't be mixed up (no 0/O, 1/I/L).
+create or replace function code_new() returns text language plpgsql volatile set search_path = public, extensions as $$
+declare abc text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; s text := ''; b int;
+begin
+  while length(s) < 8 loop
+    b := get_byte(extensions.gen_random_bytes(1), 0);
+    if b < 248 then s := s || substr(abc, b % 31 + 1, 1); end if;
+  end loop;
+  return 'SA-' || substr(s, 1, 4) || '-' || substr(s, 5, 4);
+end $$;
+
+-- Gives a person a sign-in for a code, or replaces his old code (and signs him out everywhere).
+create or replace function code_set_login(p_id uuid, p_code text) returns void language plpgsql security definer set search_path = public, extensions as $$
+declare n text := code_norm(p_code); em text := code_email(code_norm(p_code)); pw text := extensions.crypt(code_norm(p_code), extensions.gen_salt('bf', 10));
+begin
+  if length(n) < 10 then raise exception 'bad_state'; end if;
+  if exists (select 1 from auth.users where email = em and id <> p_id) then raise exception 'bad_state'; end if;
+  if exists (select 1 from auth.users where id = p_id) then
+    update auth.users set email = em, encrypted_password = pw, updated_at = now(), banned_until = null where id = p_id;
+    update auth.identities set identity_data = jsonb_build_object('sub', p_id::text, 'email', em, 'email_verified', true), updated_at = now()
+    where user_id = p_id and provider = 'email';
+    delete from auth.sessions where user_id = p_id;
+  else
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+      created_at, updated_at, confirmation_token, recovery_token, email_change_token_new, email_change, email_change_token_current,
+      phone_change, phone_change_token, reauthentication_token, is_sso_user, is_anonymous)
+    values ('00000000-0000-0000-0000-000000000000', p_id, 'authenticated', 'authenticated', em, pw, now(),
+      '{"provider": "email", "providers": ["email"]}', '{}', now(), now(), '', '', '', '', '', '', '', '', false, false);
+    insert into auth.identities (id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+    values (gen_random_uuid(), p_id, p_id::text, jsonb_build_object('sub', p_id::text, 'email', em, 'email_verified', true), 'email', now(), now(), now());
+  end if;
+end $$;
+
+-- A new salesperson: the owner gets the code once, to send him.
+create or replace function team_add(p_name text, p_phone text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); nid uuid := gen_random_uuid(); c text := code_new();
+begin
+  if coalesce(trim(p_name), '') = '' then raise exception 'name_phone_required'; end if;
+  perform code_set_login(nid, c);
+  insert into app_users (id, name, phone, role, active) values (nid, trim(p_name), norm_phone(p_phone), 'sales', true);
+  return jsonb_build_object('id', nid, 'code', c);
+end $$;
+
+-- A lost or leaked code: a new one, and the old one stops working at once.
+create or replace function team_new_code(p_id uuid) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); c text := code_new();
+begin
+  if not exists (select 1 from app_users where id = p_id) then raise exception 'not_found'; end if;
+  perform code_set_login(p_id, c);
+  return jsonb_build_object('code', c);
+end $$;
+
+-- Stopping someone signs him out everywhere; his code stays but opens nothing.
+create or replace function app_user_off() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if old.active and not new.active then delete from auth.sessions where user_id = new.id; end if;
+  return new;
+end $$;
+drop trigger if exists app_user_off on app_users;
+create trigger app_user_off after update of active on app_users for each row execute function app_user_off();
+
+-- Nobody joins by signing up: codes come from the owner.
+revoke execute on function staff_join(text, text) from public, anon, authenticated;
+revoke execute on function code_norm(text), code_email(text), code_new(), code_set_login(uuid, text), app_user_off() from public, anon, authenticated;
+revoke execute on function team_add(text, text), team_new_code(uuid) from public, anon;
+grant execute on function team_add(text, text), team_new_code(uuid) to authenticated;

@@ -1,2 +1,1 @@
-// Leave empty for the demo. For the real system put the Supabase project URL and its public (anon) key here.
-window.SEVEN_CONFIG = { supabaseUrl: '', supabaseAnonKey: '', companyWhatsapp: '201062359550' };
+window.SEVEN_CONFIG = { supabaseUrl: 'https://chsfoyyyxgoasxzgibsm.supabase.co', supabaseAnonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNoc2ZveXl5eGdvYXN4emdpYnNtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTczNDI3NjUsImV4cCI6MjExMjkxODc2NX0.4Ru2vtnUga4rk4ZUyRNK-O95ZHmfx3fifk5oyqHLbZ0', companyWhatsapp: '201062359550' };
