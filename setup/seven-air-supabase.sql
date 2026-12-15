@@ -246,7 +246,7 @@ end $$;
 alter table cash_movements drop constraint cash_movements_kind_check;
 alter table cash_movements add constraint cash_movements_kind_check check (kind in (
   'opening', 'collection', 'refund', 'cashback', 'expense', 'transfer_in', 'transfer_out', 'fee', 'correction',
-  'to_reserve', 'from_reserve', 'supplier_payment', 'partner_draw', 'partner_payout', 'shortage', 'surplus'));
+  'to_reserve', 'from_reserve', 'supplier_payment', 'partner_draw', 'partner_payout', 'shortage', 'surplus', 'other_income'));
 alter table cash_accounts add column location text;          -- where the reserve physically is
 
 alter table collections drop constraint collections_kind_check;
@@ -605,6 +605,20 @@ create table late_cases (
   waived boolean not null default false, waived_by uuid references app_users(id), waive_reason text,
   created_at timestamptz not null default now(),
   unique (user_id, day)
+);
+
+-- Money that comes in without an installation (maintenance, an outside payment, anything else).
+create table other_income (
+  id bigint generated always as identity primary key,
+  kind text not null check (kind in ('maintenance', 'outside', 'other')),
+  amount numeric(14, 2) not null check (amount > 0),
+  source text not null,                     -- from whom / what for
+  note text,
+  account_id bigint not null references cash_accounts(id),
+  movement_id bigint references cash_movements(id),
+  received_on date not null,
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
 );
 
 
@@ -1557,6 +1571,11 @@ begin
 end $$;
 
 -- What a movement was, in words, for the account history.
+-- What an outside collection is called.
+create or replace function income_kind_name(k text) returns text language sql immutable set search_path = public as $$
+  select case k when 'maintenance' then 'صيانة' when 'outside' then 'تحصيلة من بره' else 'تحصيلة' end
+$$;
+
 create or replace function move_desc(m cash_movements) returns text language sql stable security definer set search_path = public as $$
   select case
     when m.kind = 'opening' then 'رصيد افتتاحي'
@@ -1567,7 +1586,8 @@ create or replace function move_desc(m cash_movements) returns text language sql
         from transfers t join cash_accounts a1 on a1.id = t.from_account join cash_accounts a2 on a2.id = t.to_account
         left join app_users h1 on h1.id = a1.holder_id left join app_users h2 on h2.id = a2.holder_id where t.id = m.ref_id)
     when m.kind in ('to_reserve', 'from_reserve') then case when m.kind = 'to_reserve' then 'إيداع في الاحتياطي' else 'سحب من الاحتياطي' end
-    when m.ref_type = 'supplier_payment' then (select 'سداد للمورد ' || s.name from supplier_payments p join suppliers s on s.id = p.supplier_id where p.id = m.ref_id)
+    when m.ref_type = 'supplier_payment' then (select 'سداد لـ ' || s.name from supplier_payments p join suppliers s on s.id = p.supplier_id where p.id = m.ref_id)
+    when m.ref_type = 'other_income' then (select income_kind_name(o.kind) || ' — ' || o.source from other_income o where o.id = m.ref_id)
     when m.kind in ('partner_draw', 'partner_payout') then coalesce(m.note, '')
     when m.kind = 'correction' then 'تصحيح معتمد' || coalesce(': ' || m.note, '')
     when m.kind = 'shortage' then 'عجز في الجرد'
@@ -1680,6 +1700,51 @@ begin
     'items', (select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'amount', expense_effective(e), 'category', e.category, 'description', e.description,
         'spent_on', e.spent_on, 'at', e.at, 'by', b.name, 'account', a.label, 'source', e.source, 'movement_id', e.movement_id) order by e.spent_on desc, e.id desc), '[]')
       from expenses e join app_users b on b.id = e.by_user join cash_accounts a on a.id = e.account_id where e.spent_on between f and t));
+end $$;
+
+-- ───────────── money in without an installation ─────────────
+-- A maintenance visit, an old customer paying, anything outside the jobs: it lands in the receiver's custody and counts in the week's profit.
+
+create or replace function income_add(p_account bigint, p_amount numeric, p_kind text, p_source text, p_note text default null, p_on date default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); a cash_accounts := my_account(u, p_account); iid bigint; mid bigint;
+begin
+  if coalesce(p_amount, 0) <= 0 then raise exception 'amount_required'; end if;
+  if coalesce(trim(p_source), '') = '' then raise exception 'reason_required'; end if;
+  if coalesce(p_kind, '') not in ('maintenance', 'outside', 'other') then raise exception 'bad_state'; end if;
+  insert into other_income (kind, amount, source, note, account_id, received_on, by_user)
+  values (p_kind, round(p_amount, 2), trim(p_source), nullif(trim(p_note), ''), a.id, coalesce(p_on, cairo_today()), u.id) returning id into iid;
+  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, by_user) values (a.id, round(p_amount, 2), 'other_income', 'other_income', iid, u.id) returning id into mid;
+  update other_income set movement_id = mid where id = iid;
+  perform notify(partner_ids(), 'income', u.name || ' استلم ' || money_txt(p_amount) || ' جنيه', income_kind_name(p_kind) || ' — ' || trim(p_source), 'other_income', iid);
+  return jsonb_build_object('id', iid);
+end $$;
+
+-- ───────────── paying a debt straight from the expense sheet ─────────────
+-- Someone on the debts list: the payment comes off what we owe him at once. Someone new: he is added to the list
+-- (what we owed him before this payment, at least the payment itself), and the payment is recorded against him.
+create or replace function debt_pay(p_account bigint, p_amount numeric, p_supplier bigint, p_new_name text default null, p_owed numeric default null, p_note text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); a cash_accounts := my_account(u, p_account); sid bigint := p_supplier; s suppliers; pid bigint; mid bigint;
+begin
+  if coalesce(p_amount, 0) <= 0 then raise exception 'amount_required'; end if;
+  if sid is null then
+    if coalesce(trim(p_new_name), '') = '' then raise exception 'name_phone_required'; end if;
+    select id into sid from suppliers where lower(trim(name)) = lower(trim(p_new_name)) limit 1;
+    if sid is null then
+      insert into suppliers (name, opening_balance, created_by) values (trim(p_new_name), greatest(coalesce(p_owed, 0), round(p_amount, 2)), u.id) returning id into sid;
+    end if;
+  end if;
+  select * into s from suppliers where id = sid;
+  if not found then raise exception 'not_found'; end if;
+  if round(p_amount, 2) > supplier_debt(sid) then raise exception 'more_than_debt'; end if;
+  insert into supplier_payments (supplier_id, amount, account_id, reference, by_user)
+  values (sid, round(p_amount, 2), a.id, coalesce(nullif(trim(p_note), ''), 'سداد مديونية'), u.id) returning id into pid;
+  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, by_user) values (a.id, -round(p_amount, 2), 'supplier_payment', 'supplier_payment', pid, u.id) returning id into mid;
+  update supplier_payments set movement_id = mid where id = pid;
+  perform notify(partner_ids(), 'supplier_paid', u.name || ' سدّد ' || money_txt(p_amount) || ' جنيه لـ ' || s.name,
+    'الباقي عليكم له ' || money_txt(supplier_debt(sid)) || ' جنيه', 'supplier', sid);
+  return jsonb_build_object('supplier_id', sid, 'remaining', supplier_debt(sid));
 end $$;
 
 -- ───────────── transfers between custody holders ─────────────
@@ -2354,7 +2419,7 @@ create or replace function job_transport_cost(i installations) returns numeric l
 $$;
 
 create or replace function finance_summary(f date, t date, u app_users) returns jsonb language plpgsql stable security definer set search_path = public as $$
-declare r jsonb; inv jsonb := stock_value(); cash numeric; debt numeric;
+declare r jsonb; inv jsonb := stock_value(); cash numeric; debt numeric; other numeric;
 begin
   select jsonb_build_object('sales', coalesce(sum(paid), 0), 'count', count(*), 'cost', coalesce(sum(cost), 0), 'transport', coalesce(sum(tr), 0),
       'profit', coalesce(sum(paid - coalesce(cost, 0) - tr), 0), 'no_cost', count(*) filter (where cost is null))
@@ -2362,8 +2427,10 @@ begin
       from installations i where i.collected_at is not null and (i.collected_at at time zone 'Africa/Cairo')::date between f and t) x;
   select coalesce(sum(acc_balance(id)), 0) into cash from cash_accounts where active and kind = 'operating';
   select coalesce(sum(supplier_debt(id)), 0) into debt from suppliers;
+  select coalesce(sum(amount), 0) into other from other_income where received_on between f and t;
   return r || jsonb_build_object(
     'margin', case when (r->>'sales')::numeric > 0 then round((r->>'profit')::numeric / (r->>'sales')::numeric * 100, 1) end,
+    'job_profit', r->'profit', 'other_income', other, 'profit', (r->>'profit')::numeric + other,
     'expenses', (select coalesce(sum(expense_effective(e)), 0) from expenses e where e.spent_on between f and t),
     'stock', inv, 'supplier_debt', debt, 'operating_total', cash + (inv->>'value')::numeric);
 end $$;
@@ -2398,6 +2465,7 @@ begin
     'cash', (select coalesce(sum(acc_balance(id)), 0) from cash_accounts where active and kind = 'operating'),
     'reserve', coalesce(acc_balance(reserve_account()), 0),
     'sales', fin->'sales', 'jobs', fin->'count', 'cost', fin->'cost', 'transport', fin->'transport', 'profit', fin->'profit', 'margin', fin->'margin', 'no_cost', fin->'no_cost',
+    'job_profit', fin->'job_profit', 'other_income', fin->'other_income',
     'expenses', fin->'expenses',
     'expenses_by_category', (select coalesce(jsonb_agg(jsonb_build_object('category', c, 'total', s) order by s desc), '[]') from (
         select e.category c, sum(expense_effective(e)) s from expenses e where e.spent_on between w.starts_on and w.ends_on group by e.category) q),
@@ -2862,11 +2930,17 @@ end $$;
 create or replace function collections_recent(p_from date default null, p_to date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare u app_users := must('see_money'); f date := coalesce(p_from, cairo_today() - 13); t date := coalesce(p_to, cairo_today());
 begin
-  return jsonb_build_object('total', (select coalesce(sum(case when c.kind = 'refund' then -c.amount else c.amount end), 0) from collections c where (c.at at time zone 'Africa/Cairo')::date between f and t),
-    'items', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'kind', c.kind, 'amount', case when c.kind = 'refund' then -c.amount else c.amount end, 'at', c.at,
-      'by', b.name, 'account', a.label, 'code', i.code, 'customer', i.customer_name, 'installation_id', i.id) order by c.at desc), '[]')
-    from collections c join installations i on i.id = c.installation_id join app_users b on b.id = c.by_user join cash_accounts a on a.id = c.account_id
-    where (c.at at time zone 'Africa/Cairo')::date between f and t));
+  return jsonb_build_object('total', (select coalesce(sum(case when c.kind = 'refund' then -c.amount else c.amount end), 0) from collections c where (c.at at time zone 'Africa/Cairo')::date between f and t)
+      + (select coalesce(sum(amount), 0) from other_income where received_on between f and t),
+    'items', (select coalesce(jsonb_agg(x order by x->>'at' desc), '[]') from (
+      select jsonb_build_object('id', c.id, 'kind', c.kind, 'amount', case when c.kind = 'refund' then -c.amount else c.amount end, 'at', c.at,
+        'by', b.name, 'account', a.label, 'code', i.code, 'customer', i.customer_name, 'installation_id', i.id) x
+      from collections c join installations i on i.id = c.installation_id join app_users b on b.id = c.by_user join cash_accounts a on a.id = c.account_id
+      where (c.at at time zone 'Africa/Cairo')::date between f and t
+      union all
+      select jsonb_build_object('id', o.id, 'kind', 'other', 'other_kind', income_kind_name(o.kind), 'amount', o.amount, 'at', o.at, 'by', b.name, 'account', a.label,
+        'customer', o.source, 'note', o.note, 'movement_id', o.movement_id)
+      from other_income o join app_users b on b.id = o.by_user join cash_accounts a on a.id = o.account_id where o.received_on between f and t) q));
 end $$;
 
 -- ───────────── quotes made inside the app ─────────────
@@ -2928,11 +3002,11 @@ end $$;
 -- Every new table keeps history and refuses deletes, like the first ones.
 do $$ declare t text; begin
   foreach t in array array['expenses', 'transfers', 'reserve_requests', 'reserve_votes', 'corrections', 'partner_entries', 'obligations', 'suppliers', 'products',
-    'purchase_invoices', 'supplier_pay_requests', 'supplier_payments', 'stock_moves', 'weeks', 'week_counts', 'sales_adjustments', 'technicians', 'tech_days', 'tech_money', 'attendance', 'sales_targets', 'sales_profiles', 'quotes', 'late_cases'] loop
+    'purchase_invoices', 'supplier_pay_requests', 'supplier_payments', 'stock_moves', 'weeks', 'week_counts', 'sales_adjustments', 'technicians', 'tech_days', 'tech_money', 'attendance', 'sales_targets', 'sales_profiles', 'quotes', 'late_cases', 'other_income'] loop
     execute format('create trigger audit_%1$s after insert or update or delete on %1$I for each row execute function audit_trigger()', t);
   end loop;
   foreach t in array array['expenses', 'transfers', 'reserve_requests', 'reserve_votes', 'corrections', 'partner_entries', 'suppliers', 'purchase_invoices', 'purchase_lines',
-    'supplier_pay_requests', 'supplier_payments', 'stock_moves', 'weeks', 'week_counts', 'sales_adjustments', 'tech_money', 'attendance', 'sales_daily', 'quotes', 'late_cases'] loop
+    'supplier_pay_requests', 'supplier_payments', 'stock_moves', 'weeks', 'week_counts', 'sales_adjustments', 'tech_money', 'attendance', 'sales_daily', 'quotes', 'late_cases', 'other_income'] loop
     execute format('create trigger keep_%1$s before delete on %1$I for each row execute function no_delete()', t);
   end loop;
 end $$;
@@ -2997,7 +3071,7 @@ do $$ declare f text; begin
     'week_get(date)', 'weeks_list()', 'week_count(date, bigint, numeric)', 'week_settle_count(bigint)', 'week_close(date, numeric, jsonb, numeric, bigint, text)',
     'att_check_in()', 'att_check_out()', 'att_break(boolean)', 'att_set_off(uuid, date, boolean)', 'daily_save(uuid, date, jsonb)',
     'sales_me(date)', 'sales_team(date)', 'sales_person(uuid, date)', 'sales_profile_set(uuid, numeric, date, numeric)', 'sales_adjust(uuid, date, text, numeric, text)',
-    'sales_pay(uuid, date, numeric, bigint)', 'late_meeting(bigint, text)', 'late_waive(bigint, text)',
+    'sales_pay(uuid, date, numeric, bigint)', 'late_meeting(bigint, text)', 'late_waive(bigint, text)', 'income_add(bigint, numeric, text, text, text, date)', 'debt_pay(bigint, numeric, bigint, text, numeric, text)',
     'tech_week(date)', 'tech_save(bigint, jsonb)', 'tech_day_set(bigint, date, text, numeric, numeric, text)', 'tech_money_add(bigint, text, date, numeric, bigint)',
     'reminders_run()', 'collections_recent(date, date)', 'quote_log(jsonb)', 'quotes_list(text)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';

@@ -434,3 +434,4 @@ button.kv { color: inherit; text-align: start; }
 .codeerr { color: #FFB3B8; font-size: 13.5px; margin-top: 8px; text-align: center; }
 .codeshow { text-align: center; font-size: 26px; font-weight: 700; letter-spacing: .12em; padding: 22px 10px; border-radius: var(--r-lg); background: rgba(255, 255, 255, .06); border: 1px dashed rgba(255, 255, 255, .25); user-select: all; }
 .codeshow { text-align: center; font-size: 26px; font-weight: 700; letter-spacing: .12em; padding: 22px 10px; border-radius: var(--r-lg); background: rgba(255, 255, 255, .06); border: 1px dashed rgba(255, 255, 255, .25); user-select: all; }
+.choice button.debtc:not(.on) b { color: #9FD0FF; }
