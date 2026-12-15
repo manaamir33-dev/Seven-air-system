@@ -499,3 +499,6 @@ button.kv { color: inherit; text-align: start; }
 .kv.gone .k, .kv.gone .v { opacity: .55; }
 .kv.gone .v { text-decoration: line-through; }
 .linkbtn { color: var(--blue); font-size: 12.5px; padding: 4px 0 0; text-decoration: underline; text-underline-offset: 3px; }
+
+.kv.cnt { align-items: center; }
+.kv.cnt .in { padding: 10px 12px; text-align: center; }

@@ -750,6 +750,29 @@ create table remove_requests (
   at timestamptz not null default now()
 );
 
+-- ───────────── stock groups, accessories, low-stock alerts, counts (logic in 29_stock.sql) ─────────────
+create table product_groups (
+  id bigint generated always as identity primary key,
+  name text not null unique,
+  sort int not null default 0,
+  consumable boolean not null default false,   -- counted by money: never taken by installations; what is used comes off at the weekly closing
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+insert into product_groups (name, sort, consumable) values ('مساليب', 1, false), ('شطرات خارجية', 2, false), ('جريلات داخلية مدورة', 3, false),
+  ('جريلات داخلية مربعة', 4, false), ('أجهزة بلاستيك', 5, false), ('أجهزة معدن', 6, false), ('أجهزة ديكوري', 7, false), ('إكسسوارات', 8, true);
+alter table products add column group_id bigint references product_groups(id), add column min_qty numeric(12, 3), add column low_alerted boolean not null default false;
+alter table stock_moves drop constraint stock_moves_kind_check;
+alter table stock_moves add constraint stock_moves_kind_check check (kind in ('opening', 'purchase', 'install', 'return', 'adjust', 'consumed', 'count'));
+create table stock_counts (
+  id bigint generated always as identity primary key,
+  group_id bigint references product_groups(id),
+  lines jsonb not null,          -- [{product_id, name, book, counted, diff, value}]
+  diff_value numeric(14, 2) not null default 0,
+  by_user uuid not null references app_users(id),
+  at timestamptz not null default now()
+);
+
 
 -- ===== 20_logic.sql =====
 -- Seven Air operating system: every rule lives here, on the server.
@@ -2322,8 +2345,10 @@ create or replace function products_list() returns jsonb language plpgsql stable
 declare u app_users := must('sell');
 begin
   return jsonb_build_object('summary', case when can(u, 'see_money') then stock_value() end,
+    'groups', (select coalesce(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'consumable', g.consumable) order by g.sort, g.id), '[]') from product_groups g where g.active),
     'items', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'sku', p.sku, 'name', p.name, 'kind', p.kind, 'size', p.size, 'unit', p.unit,
-        'qty', stock_qty(p.id), 'sale_price', p.sale_price,
+        'qty', stock_qty(p.id), 'sale_price', p.sale_price, 'group_id', p.group_id, 'min_qty', p.min_qty, 'low', p.min_qty is not null and stock_qty(p.id) < p.min_qty,
+        'consumable', coalesce((select g.consumable from product_groups g where g.id = p.group_id), false),
         'has_opening', exists (select 1 from stock_moves m where m.product_id = p.id and m.kind = 'opening'),
         'moves', (select count(*) from stock_moves m where m.product_id = p.id),
         'avg_cost', case when can(u, 'see_money') then round(p.avg_cost, 2) end,
@@ -2350,6 +2375,9 @@ begin
     update products set avg_cost = (p->>'unit_cost')::numeric where id = pid;
   end if;
   if p ? 'active' then update products set active = (p->>'active')::boolean where id = pid; end if;
+  if p ? 'group_id' then update products set group_id = nullif(p->>'group_id', '')::bigint where id = pid; end if;
+  if p ? 'min_qty' then update products set min_qty = case when coalesce(nullif(p->>'min_qty', '')::numeric, 0) > 0 then (p->>'min_qty')::numeric end, low_alerted = false where id = pid;
+    perform stock_low_check(pid); end if;
   if jsonb_typeof(p->'kit') = 'array' then
     delete from kit_parts where device_id = pid;
     for k in select * from jsonb_array_elements(p->'kit') loop
@@ -2584,7 +2612,7 @@ create or replace function job_transport_cost(i installations) returns numeric l
 $$;
 
 create or replace function finance_summary(f date, t date, u app_users) returns jsonb language plpgsql stable security definer set search_path = public as $$
-declare r jsonb; inv jsonb := stock_value(); cash numeric; debt numeric; other numeric;
+declare r jsonb; inv jsonb := stock_value(); cash numeric; debt numeric; other numeric; cons numeric := consumables_used(f, t);
 begin
   select jsonb_build_object('sales', coalesce(sum(paid), 0), 'count', count(*), 'cost', coalesce(sum(cost), 0), 'transport', coalesce(sum(tr), 0),
       'profit', coalesce(sum(paid - coalesce(cost, 0) - tr), 0), 'no_cost', count(*) filter (where cost is null))
@@ -2595,7 +2623,7 @@ begin
   select coalesce(sum(amount), 0) into other from other_income where received_on between f and t;
   return r || jsonb_build_object(
     'margin', case when (r->>'sales')::numeric > 0 then round((r->>'profit')::numeric / (r->>'sales')::numeric * 100, 1) end,
-    'job_profit', r->'profit', 'other_income', other, 'profit', (r->>'profit')::numeric + other,
+    'job_profit', r->'profit', 'other_income', other, 'consumables', cons, 'profit', (r->>'profit')::numeric + other - cons,
     'expenses', (select coalesce(sum(expense_effective(e)), 0) from expenses e where e.spent_on between f and t),
     'stock', inv, 'supplier_debt', debt, 'operating_total', cash + (inv->>'value')::numeric);
 end $$;
@@ -2630,7 +2658,7 @@ begin
     'cash', (select coalesce(sum(acc_balance(id)), 0) from cash_accounts where active and kind = 'operating'),
     'reserve', coalesce(acc_balance(reserve_account()), 0),
     'sales', fin->'sales', 'jobs', fin->'count', 'cost', fin->'cost', 'transport', fin->'transport', 'profit', fin->'profit', 'margin', fin->'margin', 'no_cost', fin->'no_cost',
-    'job_profit', fin->'job_profit', 'other_income', fin->'other_income',
+    'job_profit', fin->'job_profit', 'other_income', fin->'other_income', 'consumables', fin->'consumables',
     'expenses', fin->'expenses',
     'expenses_by_category', (select coalesce(jsonb_agg(jsonb_build_object('category', c, 'total', s) order by s desc), '[]') from (
         select e.category c, sum(expense_effective(e)) s from expenses e where e.spent_on between w.starts_on and w.ends_on group by e.category) q),
@@ -3758,6 +3786,147 @@ do $$ declare t text; begin
 end $$;
 
 
+-- ===== 29_stock.sql =====
+-- ───────────── stock groups ─────────────
+-- Mana and Youssef make the groups (lists) and put each item in one. «إكسسوارات»-type groups are counted by money:
+-- installations never take from them; what was used comes off at the weekly closing.
+create or replace function group_save(p_id bigint, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock'); gid bigint := p_id; nm text := trim(coalesce(p->>'name', ''));
+begin
+  if nm = '' then raise exception 'name_required'; end if;
+  if gid is null then
+    insert into product_groups (name, sort, consumable) values (nm, coalesce((select max(sort) from product_groups), 0) + 1, coalesce((p->>'consumable')::boolean, false))
+    returning id into gid;
+  else
+    update product_groups set name = nm, consumable = coalesce((p->>'consumable')::boolean, consumable) where id = gid;
+    if not found then raise exception 'not_found'; end if;
+  end if;
+  if p ? 'active' and not (p->>'active')::boolean then
+    if exists (select 1 from products where group_id = gid and active) then raise exception 'group_not_empty'; end if;
+    update product_groups set active = false where id = gid;
+  end if;
+  return jsonb_build_object('id', gid);
+end $$;
+
+-- Products move between groups (also many at once).
+create or replace function products_to_group(p_ids jsonb, p_group bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock');
+begin
+  if p_group is not null and not exists (select 1 from product_groups where id = p_group and active) then raise exception 'not_found'; end if;
+  update products set group_id = p_group where id in (select x::bigint from jsonb_array_elements_text(p_ids) x);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function product_group_set(p_product bigint, p_group bigint, p_min numeric) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock');
+begin
+  update products set group_id = p_group, min_qty = case when p_min is null or p_min <= 0 then null else p_min end, low_alerted = false where id = p_product;
+  if not found then raise exception 'not_found'; end if;
+  perform stock_low_check(p_product);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── low stock ─────────────
+create or replace function stock_low_check(p_product bigint) returns void language plpgsql security definer set search_path = public as $$
+declare pr products; q numeric;
+begin
+  select * into pr from products where id = p_product;
+  if pr.id is null or pr.min_qty is null then return; end if;
+  q := stock_qty(p_product);
+  if q < pr.min_qty and not pr.low_alerted then
+    update products set low_alerted = true where id = p_product;
+    perform notify(key_ids(array['owner', 'youssef']), 'stock_low', 'قرب يخلص: ' || pr.name || coalesce(' — ' || pr.size, ''),
+      'فاضل ' || trim(to_char(q, 'FM999999990.###')) || ' ' || pr.unit || '، والحد اللي حطيته ' || trim(to_char(pr.min_qty, 'FM999999990.###')), 'stock', p_product);
+  elsif q >= pr.min_qty and pr.low_alerted then
+    update products set low_alerted = false where id = p_product;
+  end if;
+end $$;
+create or replace function stock_low_trigger() returns trigger language plpgsql security definer set search_path = public as $$
+begin perform stock_low_check(new.product_id); return new; end $$;
+create trigger stock_low_after after insert on stock_moves for each row execute function stock_low_trigger();
+
+-- ───────────── the count (جرد) ─────────────
+-- Youssef (or Mana) counts a group; every difference becomes a «جرد» movement at the average cost, and Mana sees the result.
+create or replace function stock_count_save(p_group bigint, p_lines jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock'); l jsonb; pr products; book numeric; cnt numeric; out_lines jsonb := '[]'; total numeric := 0; n int := 0; cid bigint; gname text;
+begin
+  for l in select * from jsonb_array_elements(coalesce(p_lines, '[]')) loop
+    if nullif(l->>'counted', '') is null then continue; end if;
+    select * into pr from products where id = (l->>'product_id')::bigint and active;
+    if pr.id is null then continue; end if;
+    book := stock_qty(pr.id); cnt := (l->>'counted')::numeric;
+    if cnt < 0 then raise exception 'bad_amount'; end if;
+    out_lines := out_lines || jsonb_build_object('product_id', pr.id, 'name', pr.name || coalesce(' — ' || pr.size, ''), 'unit', pr.unit, 'book', book, 'counted', cnt,
+      'diff', cnt - book, 'value', round((cnt - book) * pr.avg_cost, 2));
+    if cnt <> book then
+      insert into stock_moves (product_id, qty, unit_cost, kind, note, by_user) values (pr.id, cnt - book, pr.avg_cost, 'count', 'جرد', u.id);
+      total := total + round((cnt - book) * pr.avg_cost, 2); n := n + 1;
+    end if;
+  end loop;
+  if jsonb_array_length(out_lines) = 0 then raise exception 'empty'; end if;
+  insert into stock_counts (group_id, lines, diff_value, by_user) values (p_group, out_lines, total, u.id) returning id into cid;
+  select name into gname from product_groups where id = p_group;
+  perform notify(array_remove(key_ids(array['owner', 'youssef']), u.id), 'stock', 'جرد ' || coalesce(gname, 'المخزن') || ' — ' || u.name,
+    case when n = 0 then 'كله مظبوط' else n || ' صنف مختلف — ' || case when total < 0 then 'عجز ' || money_txt(-total) else 'زيادة ' || money_txt(total) end || ' جنيه' end, 'stock', null);
+  return jsonb_build_object('id', cid, 'changed', n, 'value', total);
+end $$;
+
+create or replace function stock_counts_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('stock');
+begin
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'group', g.name, 'by', b.name, 'at', c.at, 'value', c.diff_value,
+      'changed', (select count(*) from jsonb_array_elements(c.lines) x where (x->>'diff')::numeric <> 0), 'lines', c.lines) order by c.at desc), '[]')
+    from (select * from stock_counts order by at desc limit 20) c left join product_groups g on g.id = c.group_id join app_users b on b.id = c.by_user);
+end $$;
+
+-- ───────────── accessories used, at the weekly closing ─────────────
+-- For each accessory: how much is left. What is missing leaves the stock at its average cost and counts as a cost of that week.
+create or replace function consumables_set(p_week_start date, p_lines jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock'); w weeks := week_row(coalesce(p_week_start, cairo_today())); l jsonb; pr products; book numeric; left_ numeric; total numeric := 0; at_ timestamptz;
+begin
+  if w.status = 'closed' then raise exception 'week_closed'; end if;
+  -- recorded inside the week it belongs to (today if the week is current, else its last day)
+  at_ := case when cairo_today() between w.starts_on and w.ends_on then now() else ((w.ends_on + time '18:00') at time zone 'Africa/Cairo') end;
+  for l in select * from jsonb_array_elements(coalesce(p_lines, '[]')) loop
+    if nullif(l->>'left', '') is null then continue; end if;
+    select p.* into pr from products p join product_groups g on g.id = p.group_id where p.id = (l->>'product_id')::bigint and g.consumable;
+    if pr.id is null then continue; end if;
+    book := stock_qty(pr.id); left_ := (l->>'left')::numeric;
+    if left_ < 0 then raise exception 'bad_amount'; end if;
+    if left_ <> book then
+      insert into stock_moves (product_id, qty, unit_cost, kind, ref_type, ref_id, note, by_user, at)
+      values (pr.id, left_ - book, pr.avg_cost, case when left_ < book then 'consumed' else 'count' end, 'week', w.id, 'خامات مستهلكة', u.id, at_);
+      if left_ < book then total := total + round((book - left_) * pr.avg_cost, 2); end if;
+    end if;
+  end loop;
+  return jsonb_build_object('ok', true, 'value', total);
+end $$;
+
+create or replace function consumables_used(f date, t date) returns numeric language sql stable security definer set search_path = public as $$
+  select coalesce(round(sum(-qty * unit_cost), 2), 0) from stock_moves where kind = 'consumed' and (at at time zone 'Africa/Cairo')::date between f and t
+$$;
+
+do $$ declare t text; begin
+  foreach t in array array['product_groups', 'stock_counts'] loop
+    execute format('create trigger audit_%1$s after insert or update or delete on %1$I for each row execute function audit_trigger()', t);
+    execute format('create trigger keep_%1$s before delete on %1$I for each row execute function no_delete()', t);
+  end loop;
+end $$;
+
+-- The items already in stock go to the group their name points to.
+update products p set group_id = (select g.id from product_groups g where g.name = case
+    when p.name ~ '(مسلوب|مساليب)' then 'مساليب'
+    when p.name ~ '(شاتر|شطر)' then 'شطرات خارجية'
+    when p.name ~ 'جريل' and p.name ~ 'مربع' then 'جريلات داخلية مربعة'
+    when p.name ~ 'جريل' and p.name ~ '(مدور|دائري)' then 'جريلات داخلية مدورة'
+    when p.name ~ 'ديكور' then 'أجهزة ديكوري'
+    when p.name ~ '(جهاز|شفاط|بلاور)' and p.name ~ 'بلاستيك' then 'أجهزة بلاستيك'
+    when p.name ~ '(جهاز|شفاط|بلاور)' and p.name ~ 'معدن' then 'أجهزة معدن'
+    when p.name ~ '(بكرة|مسمار|مسامير|سيليكون|شريط|فيشر|خوابير)' then 'إكسسوارات'
+  end)
+where p.group_id is null;
+
+
 -- ===== 40_first_setup.sql =====
 -- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
 -- Before running: put the email Mana will sign up with in place of OWNER_EMAIL. The first sign-up with
@@ -3822,7 +3991,8 @@ do $$ declare f text; begin
     'reminders_run()', 'collections_recent(date, date)', 'quote_log(jsonb)', 'quotes_list(text)', 'crm_home(uuid)', 'crm_customers(text, text, uuid)', 'crm_customer(bigint)', 'crm_call_log(jsonb)', 'crm_report(date, date)',
     'crm_calls(uuid, date, date)', 'crm_quote_gate()', 'quote_exception_request(text)', 'quote_exception_decide(bigint, boolean)', 'crm_set_priority(bigint, text)',
     'push_subscribe(text, text, text, text)', 'push_unsubscribe(text)', 'notify_send(jsonb, text, text)', 'announcements_list()', 'remove_request(text, bigint, text)', 'remove_decide(bigint, boolean)',
-    'remove_requests_list()', 'owner_delete(text, bigint)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)'] loop
+    'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
+    'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)'] loop
