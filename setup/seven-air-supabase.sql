@@ -1409,13 +1409,13 @@ begin
   if p_id is null then
     if exists (select 1 from engineers where phone = ph) then raise exception 'phone_exists'; end if;
     insert into engineers (name, phone, company, notes, created_by, tier) values (trim(p->>'name'), ph, p->>'company', p->>'notes', u.id,
-      case when can(u, 'manage') then coalesce(nullif(p->>'tier', ''), 'member') else 'member' end) returning * into e;
+      case when can(u, 'owner') and p->>'tier' in ('silver', 'gold', 'elite') then p->>'tier' else 'silver' end) returning * into e;
     insert into loyalty_cycles (engineer_id) values (e.id);
     perform notify(mgmt_ids(), 'engineer_new', 'عضو جديد في Seven Partners', e.name || '، ' || e.phone, 'engineer', e.id);
   else
     perform must('manage');
     update engineers set name = trim(p->>'name'), phone = ph, company = p->>'company', notes = p->>'notes',
-      tier = coalesce(nullif(p->>'tier', ''), tier) where id = p_id returning * into e;
+      tier = case when can(u, 'owner') and p->>'tier' in ('silver', 'gold', 'elite') then p->>'tier' else tier end where id = p_id returning * into e;
     if not found then raise exception 'not_found'; end if;
   end if;
   return jsonb_build_object('id', e.id, 'name', e.name);
@@ -4362,6 +4362,190 @@ begin
     from warranties w join installations i on i.id = w.installation_id join app_users s on s.id = i.sales_id), '[]');
 end $$;
 
+-- ───────────── Seven Partners: the monthly program ─────────────
+-- Each calendar month stands alone. A job counts in the month it was credited (collected, or linked to the
+-- engineer later). The month's level comes from the devices in it (two decorative Valco fans make one device),
+-- never below the level Mana set for the engineer, and its rate applies to the whole month. When the month
+-- ends its points join the balance he can draw at any time; the new month starts from the beginning.
+alter table engineers alter column tier set default 'silver';
+update engineers set tier = case tier when 'gold' then 'gold' when 'black' then 'elite' when 'elite' then 'elite' else 'silver' end;
+alter table loyalty_entries add column units numeric(8, 1), add column floor_level text;
+update settings set value = '{"point_value_egp": 0.85, "include_transport": false,
+  "levels": {"silver": {"label": "Silver", "rate": 0.05, "min_units": 0}, "gold": {"label": "Gold", "rate": 0.07, "min_units": 6}, "elite": {"label": "Elite", "rate": 0.10, "min_units": 16}}}'
+  where key = 'loyalty';
+
+-- Devices that count toward the level: a decorative Valco fan counts as half a device.
+create or replace function inst_units(i installations) returns numeric language sql immutable as $$
+  select greatest(coalesce(i.devices_count, 0) - coalesce((select sum(coalesce(nullif(substring(l from '(\d+)\s*×'), '')::numeric, 1))
+    from regexp_split_to_table(coalesce(i.details, ''), E'\n') l where l ~* 'valco|فالكو'), 0) / 2, 0)
+$$;
+create or replace function level_rank(l text) returns int language sql immutable as $$ select case l when 'elite' then 3 when 'gold' then 2 else 1 end $$;
+
+create or replace function loyalty_count(p_id bigint) returns void language plpgsql security definer set search_path = public as $$
+declare i installations; m jsonb := inst_money(p_id); cyc bigint; base numeric; e engineers;
+begin
+  select * into i from installations where id = p_id;
+  if i.engineer_id is null or i.collected_at is null or exists (select 1 from loyalty_entries where installation_id = p_id) then return; end if;
+  select * into e from engineers where id = i.engineer_id;
+  select id into cyc from loyalty_cycles where engineer_id = i.engineer_id and closed_at is null;
+  if cyc is null then insert into loyalty_cycles (engineer_id) values (i.engineer_id) returning id into cyc; end if;
+  base := (m->>'paid')::numeric - case when coalesce((select (value->>'include_transport')::boolean from settings where key = 'loyalty'), false) then 0 else i.transport_amount end;
+  insert into loyalty_entries (engineer_id, cycle_id, installation_id, base_amount, devices, units, floor_level)
+  values (i.engineer_id, cyc, p_id, greatest(base, 0), i.devices_count, inst_units(i), coalesce(e.tier, 'silver'));
+  perform notify(mgmt_ids(), 'engineer_points', 'نقاط جديدة للشريك ' || e.name, i.code || ' — ' || money_txt(greatest(base, 0)) || ' جنيه تحصيل', 'engineer', e.id);
+end $$;
+
+-- One month of one engineer: what it earned, at which level, and what the next level would make of it.
+create or replace function partner_month(p_engineer bigint, p_month date) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare s jsonb := (select value from settings where key = 'loyalty'); lv jsonb := s->'levels'; e engineers; v_base numeric; v_units numeric; fl text; earned text; lvl text; rate numeric; nxt text; pv numeric;
+begin
+  select * into e from engineers where id = p_engineer;
+  select coalesce(sum(base_amount), 0), coalesce(sum(coalesce(units, devices)), 0),
+         coalesce((array_agg(coalesce(floor_level, 'silver') order by level_rank(coalesce(floor_level, 'silver')) desc))[1], 'silver')
+    into v_base, v_units, fl from loyalty_entries where engineer_id = p_engineer and month_of((at at time zone 'Africa/Cairo')::date) = month_of(p_month);
+  -- this month's floor is the level Mana set now, or the highest set while it ran
+  if month_of(p_month) = month_of(cairo_today()) and level_rank(e.tier) > level_rank(fl) then fl := e.tier; end if;
+  earned := case when v_units >= (lv->'elite'->>'min_units')::numeric then 'elite' when v_units >= (lv->'gold'->>'min_units')::numeric then 'gold' else 'silver' end;
+  lvl := case when level_rank(earned) >= level_rank(fl) then earned else fl end;
+  rate := (lv->lvl->>'rate')::numeric; pv := coalesce((s->>'point_value_egp')::numeric, 0.85);
+  nxt := case lvl when 'silver' then 'gold' when 'gold' then 'elite' end;
+  return jsonb_build_object('month', month_of(p_month), 'base', v_base, 'units', v_units, 'level', lvl, 'label', lv->lvl->>'label', 'rate', rate,
+    'points', round(v_base * rate), 'value', round(round(v_base * rate) * pv, 2),
+    'next', case when nxt is null then null else jsonb_build_object('level', nxt, 'label', lv->nxt->>'label', 'rate', (lv->nxt->>'rate')::numeric,
+      'units_left', greatest((lv->nxt->>'min_units')::numeric - v_units, 0.5), 'min_units', (lv->nxt->>'min_units')::numeric,
+      'points', round(v_base * (lv->nxt->>'rate')::numeric), 'value', round(round(v_base * (lv->nxt->>'rate')::numeric) * pv, 2)) end);
+end $$;
+
+create or replace function loyalty_state(p_engineer bigint) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare s jsonb := (select value from settings where key = 'loyalty'); pv numeric; e engineers; cur jsonb; earned numeric; drawn numeric; hist jsonb; pend payout_requests;
+begin
+  select * into e from engineers where id = p_engineer;
+  pv := coalesce((s->>'point_value_egp')::numeric, 0.85);
+  cur := partner_month(p_engineer, cairo_today());
+  select coalesce(sum((partner_month(p_engineer, m)->>'points')::numeric), 0) into earned
+    from (select distinct month_of((at at time zone 'Africa/Cairo')::date) m from loyalty_entries where engineer_id = p_engineer) x where m < month_of(cairo_today());
+  select coalesce(sum(points), 0) into drawn from payout_requests where engineer_id = p_engineer and status <> 'rejected';
+  select coalesce(jsonb_agg(partner_month(p_engineer, m) order by m desc), '[]') into hist
+    from (select distinct month_of((at at time zone 'Africa/Cairo')::date) m from loyalty_entries where engineer_id = p_engineer) x where m < month_of(cairo_today());
+  select * into pend from payout_requests where engineer_id = p_engineer and status in ('requested', 'confirmed') order by id desc limit 1;
+  return jsonb_build_object('tier', e.tier, 'tier_label', s->'levels'->e.tier->>'label', 'point_value', pv, 'levels', s->'levels',
+    'available', greatest(earned - drawn, 0), 'available_value', round(greatest(earned - drawn, 0) * pv, 2),
+    'month', cur, 'history', hist,
+    -- kept for the older screens: what he can draw now
+    'points', greatest(earned - drawn, 0), 'value', round(greatest(earned - drawn, 0) * pv, 2),
+    'pending_payout', case when pend.id is null then null else jsonb_build_object('id', pend.id, 'status', pend.status, 'at', pend.requested_at, 'points', pend.points, 'amount', pend.amount) end,
+    'lifetime', jsonb_build_object('jobs', (select count(*) from loyalty_entries where engineer_id = p_engineer),
+      'devices', (select coalesce(sum(coalesce(units, devices)), 0) from loyalty_entries where engineer_id = p_engineer),
+      'paid', (select coalesce(sum(amount), 0) from payout_requests where engineer_id = p_engineer and status = 'paid'),
+      'points', earned + (cur->>'points')::numeric));
+end $$;
+
+create or replace function engineer_view(e engineers, p_full boolean) returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', e.id, 'name', e.name, 'phone', e.phone, 'company', e.company, 'tier', e.tier, 'notes', case when p_full then e.notes end,
+    'member_no', 'SP-' || lpad(e.id::text, 4, '0'), 'joined_at', e.joined_at, 'token', case when p_full then e.token end,
+    'state', loyalty_state(e.id),
+    'projects', (select coalesce(jsonb_agg(jsonb_build_object('id', case when p_full then i.id end, 'code', i.code, 'customer', i.customer_name, 'date', i.scheduled_date,
+        'devices', i.devices_count, 'address', i.address, 'details', i.details,
+        'status', i.status, 'collected', i.collected_at is not null, 'counted', le.id is not null,
+        'points', case when le.id is not null then round(le.base_amount * (partner_month(e.id, (le.at at time zone 'Africa/Cairo')::date)->>'rate')::numeric) end,
+        'warranty', (select jsonb_build_object('status', w.status, 'starts_on', w.starts_on, 'ends_on', w.ends_on) from warranties w where w.installation_id = i.id),
+        'warranty_asked', exists (select 1 from notifications n where n.kind = 'partner_warranty' and n.ref_type = 'installation' and n.ref_id = i.id))
+        order by i.scheduled_date desc), '[]')
+      from installations i left join loyalty_entries le on le.installation_id = i.id where i.engineer_id = e.id and i.status <> 'cancelled'),
+    'payouts', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'status', p.status, 'points', p.points, 'amount', p.amount, 'source', p.source,
+        'requested_at', p.requested_at, 'paid_at', p.paid_at) order by p.id desc), '[]') from payout_requests p where p.engineer_id = e.id))
+$$;
+
+-- The link opens his page straight away, like the customer's warranty link.
+create or replace function partner_view(p_token text) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare e engineers;
+begin
+  select * into e from engineers where token = p_token and active;
+  if not found then raise exception 'not_found'; end if;
+  return engineer_view(e, false);
+end $$;
+
+create or replace function partner_link(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); e engineers;
+begin
+  update engineers set token = coalesce(token, new_token()) where id = p_id returning * into e;
+  if not found then raise exception 'not_found'; end if;
+  return jsonb_build_object('token', e.token, 'name', e.name, 'phone', e.phone, 'member_no', 'SP-' || lpad(e.id::text, 4, '0'), 'tier', e.tier);
+end $$;
+
+-- A drawing request takes everything available, fixed at that moment.
+create or replace function payout_open(e engineers, p_source text, p_by uuid, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare st jsonb := loyalty_state(e.id); r payout_requests; cyc bigint;
+begin
+  if st->'pending_payout' is not null and st->'pending_payout' <> 'null'::jsonb then raise exception 'payout_pending'; end if;
+  if coalesce((st->>'available')::numeric, 0) <= 0 then raise exception 'nothing_to_pay'; end if;
+  select id into cyc from loyalty_cycles where engineer_id = e.id and closed_at is null;
+  if cyc is null then insert into loyalty_cycles (engineer_id) values (e.id) returning id into cyc; end if;
+  insert into payout_requests (engineer_id, cycle_id, source, requested_by, consent_note, points, amount, cutoff)
+  values (e.id, cyc, p_source, p_by, p_note, (st->>'available')::numeric, (st->>'available_value')::numeric, now()) returning * into r;
+  perform notify(mgmt_ids(), 'payout', 'طلب صرف مكافآت ' || e.name, money_txt((st->>'available_value')::numeric) || ' جنيه' ||
+    case when p_source = 'admin' then '، أُدخل بالنيابة' else '، من صفحة الشريك' end, 'engineer', e.id);
+  return jsonb_build_object('id', r.id, 'points', r.points, 'amount', r.amount);
+end $$;
+
+create or replace function partner_payout_request(p_token text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare e engineers;
+begin
+  select * into e from engineers where token = p_token and active;
+  if not found then raise exception 'not_found'; end if;
+  return payout_open(e, 'portal', null, null);
+end $$;
+
+create or replace function payout_confirm(p_id bigint, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); r payout_requests;
+begin
+  select * into r from payout_requests where id = p_id for update;
+  if r.status <> 'requested' then raise exception 'bad_state'; end if;
+  update payout_requests set status = 'confirmed', confirmed_by = u.id, confirmed_at = now(), consent_note = concat_ws(' / ', consent_note, nullif(trim(p_note), '')) where id = p_id;
+  return jsonb_build_object('ok', true, 'amount', r.amount);
+end $$;
+
+create or replace function payout_pay(p_id bigint, p_account bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('collect'); r payout_requests; a cash_accounts; e engineers;
+begin
+  select * into r from payout_requests where id = p_id for update;
+  if r.status not in ('requested', 'confirmed') then raise exception 'bad_state'; end if;
+  select * into a from cash_accounts where id = p_account and active and kind = 'operating';
+  if not found or a.holder_id is distinct from u.id then raise exception 'not_your_account' using errcode = '42501'; end if;
+  select * into e from engineers where id = r.engineer_id;
+  update payout_requests set status = 'paid', paid_by = u.id, paid_at = now(), account_id = p_account,
+    confirmed_by = coalesce(confirmed_by, u.id), confirmed_at = coalesce(confirmed_at, now()) where id = p_id;
+  perform expense_write(u, p_account, r.amount, 'كاش باك مهندسين', 'مكافآت Seven Partners — ' || e.name, cairo_today(), 'engineer', e.id, null, 'cashback', false);
+  perform notify(mgmt_ids(), 'payout_paid', 'اتصرفت مكافآت ' || e.name, money_txt(r.amount) || ' جنيه من ' || a.label || '، ' || u.name, 'engineer', e.id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- The engineer asks for a customer's warranty to be activated; Mana and Mohamed check and activate it.
+create or replace function partner_warranty_request(p_token text, p_code text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare e engineers; i installations;
+begin
+  select * into e from engineers where token = p_token and active;
+  if not found then raise exception 'not_found'; end if;
+  select * into i from installations where code = p_code and engineer_id = e.id;
+  if not found then raise exception 'not_found'; end if;
+  if exists (select 1 from warranties where installation_id = i.id) then raise exception 'already_active'; end if;
+  if not exists (select 1 from notifications where kind = 'partner_warranty' and ref_type = 'installation' and ref_id = i.id and at > now() - interval '1 day') then
+    perform notify(key_ids(array['owner', 'mohamed']), 'partner_warranty', 'الشريك ' || e.name || ' يطلب تفعيل ضمان', i.code || ' — ' || i.customer_name, 'installation', i.id);
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Mana raises (or lowers) the level an engineer starts every month at.
+create or replace function partner_set_level(p_id bigint, p_level text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); e engineers;
+begin
+  if p_level not in ('silver', 'gold', 'elite') then raise exception 'bad_state'; end if;
+  update engineers set tier = p_level where id = p_id returning * into e;
+  if not found then raise exception 'not_found'; end if;
+  perform notify(mgmt_ids(), 'engineer_level', 'مستوى ' || e.name || ': ' || initcap(p_level), u.name, 'engineer', e.id);
+  return jsonb_build_object('ok', true);
+end $$;
+
 
 -- ===== 40_first_setup.sql =====
 -- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
@@ -4371,9 +4555,8 @@ insert into settings (key, value) values
  ('owner_email', '"OWNER_EMAIL"'),
  ('warranty', '{"years": 3}'),
  -- Placeholder rates until the partners decide them; the app labels them as such while "demo" is true.
- ('loyalty', '{"demo": true, "point_value_egp": 0.8, "include_transport": false,
-   "tiers": {"member": {"label": "Partner", "start_rate": 0.05}, "gold": {"label": "Gold", "start_rate": 0.07}, "black": {"label": "Black", "start_rate": 0.10}},
-   "stages": [{"min_devices": 0, "rate": 0.05}, {"min_devices": 5, "rate": 0.06}, {"min_devices": 10, "rate": 0.07}]}'),
+ ('loyalty', '{"point_value_egp": 0.85, "include_transport": false,
+   "levels": {"silver": {"label": "Silver", "rate": 0.05, "min_units": 0}, "gold": {"label": "Gold", "rate": 0.07, "min_units": 6}, "elite": {"label": "Elite", "rate": 0.10, "min_units": 16}}}'),
  ('company', '{"whatsapp": "201062359550", "name": "Seven Air"}')
 on conflict (key) do nothing;
 insert into cash_accounts (holder_id, method, label, kind)
@@ -4430,10 +4613,10 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
-  foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)'] loop
+  foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop
     execute 'grant execute on function ' || f || ' to anon, authenticated';
   end loop;
 end $$;
