@@ -877,7 +877,7 @@ begin
   select * into w from warranties where installation_id = i.id;
   return jsonb_build_object('id', i.id, 'code', i.code, 'date', i.scheduled_date, 'time', i.time_text,
     'customer', i.customer_name, 'phone', i.customer_phone, 'address', i.address, 'location_url', i.location_url,
-    'region', i.region, 'status', i.status, 'team', i.team_text, 'total', i.total_price, 'devices', i.devices_count,
+    'region', i.region, 'status', i.status, 'team', i.team_text, 'team_id', i.team_id, 'total', i.total_price, 'devices', i.devices_count,
     'sales', (select name from app_users where id = i.sales_id), 'sales_id', i.sales_id,
     'missing', to_jsonb(inst_missing(i)), 'money', m, 'collected', i.collected_at is not null,
     'deposit_claim', case when coalesce(i.deposit_claim, 0) > (m->>'deposit')::numeric and i.status <> 'cancelled' then i.deposit_claim - (m->>'deposit')::numeric end,
@@ -1208,7 +1208,8 @@ begin
   c := new_code(); tk := new_token();
   years := coalesce((select (value->>'years')::int from settings where key = 'warranty'), 3);
   insert into warranties (installation_id, phone, code_hash, token, starts_on, ends_on, owner_exception, activated_by)
-  values (p_id, ph, hash_code(tk, c), tk, cairo_today(), (cairo_today() + make_interval(years => years))::date, i.collected_at is null, u.id)
+  -- the warranty runs from the day of the installation, not the day it was activated
+  values (p_id, ph, hash_code(tk, c), tk, i.scheduled_date, (i.scheduled_date + make_interval(years => years))::date, i.collected_at is null, u.id)
   returning * into w;
   perform log_event(p_id, 'warranty_activated', jsonb_build_object('exception', w.owner_exception));
   perform notify(mgmt_ids() || i.sales_id, 'warranty', 'اتفعل ضمان ' || i.code, i.customer_name || '، لحد ' || to_char(w.ends_on, 'DD/MM/YYYY'), 'installation', p_id);
@@ -1216,7 +1217,7 @@ begin
     perform notify(key_ids(array['owner', 'mohamed', 'ibrahim']), 'warranty_no_collection', 'ضمان مفعّل ولم يُسجل التحصيل ' || i.code,
       'سجّلوا التحصيلة خلال ساعة', 'installation', p_id);
   end if;
-  return jsonb_build_object('ok', true, 'code', c, 'token', tk, 'phone', ph, 'ends_on', w.ends_on, 'customer', i.customer_name, 'installation', i.code);
+  return jsonb_build_object('ok', true, 'code', c, 'token', tk, 'phone', ph, 'starts_on', w.starts_on, 'ends_on', w.ends_on, 'years', years, 'customer', i.customer_name, 'installation', i.code);
 end $$;
 
 create or replace function warranty_new_code(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
@@ -1227,7 +1228,8 @@ begin
   select * into i from installations where id = p_id;
   update warranties set code_hash = hash_code(w.token, c) where id = w.id;
   perform log_event(p_id, 'warranty_code_reissued');
-  return jsonb_build_object('ok', true, 'code', c, 'token', w.token, 'phone', w.phone, 'ends_on', w.ends_on, 'customer', i.customer_name, 'installation', i.code);
+  return jsonb_build_object('ok', true, 'code', c, 'token', w.token, 'phone', w.phone, 'starts_on', w.starts_on, 'ends_on', w.ends_on,
+    'years', extract(year from age(w.ends_on, w.starts_on))::int, 'customer', i.customer_name, 'installation', i.code);
 end $$;
 
 create or replace function warranty_suspend(p_id bigint, p_suspend boolean, p_reason text default null) returns jsonb language plpgsql security definer set search_path = public as $$
@@ -1262,8 +1264,8 @@ begin
   -- everything on the same verified phone: one customer, several homes
   return jsonb_build_object('phone', w.phone, 'items', (select jsonb_agg(jsonb_build_object(
       'code', i.code, 'customer', i.customer_name, 'address', i.address, 'location_url', i.location_url, 'details', i.details,
-      'devices', i.devices_count, 'installed_on', i.scheduled_date, 'team', i.team_text, 'sales', s.name,
-      'status', x.status, 'starts_on', x.starts_on, 'ends_on', x.ends_on,
+      'devices', i.devices_count, 'installed_on', i.scheduled_date, 'team', (select t.name from tech_teams t where t.id = i.team_id), 'sales', s.name,
+      'status', x.status, 'starts_on', x.starts_on, 'ends_on', x.ends_on, 'years', extract(year from age(x.ends_on, x.starts_on))::int,
       'days_left', greatest(x.ends_on - cairo_today(), 0),
       'open_ticket', (select jsonb_build_object('code', t.code, 'status', t.status, 'at', t.created_at) from service_tickets t
                       where t.installation_id = i.id and t.status <> 'solved' order by t.id desc limit 1)) order by x.id desc)
@@ -1277,12 +1279,18 @@ begin
   if not found then raise exception 'not_found'; end if;
   select i2.* into i from installations i2 join warranties x on x.installation_id = i2.id where x.phone = w.phone and i2.code = p_code;
   if not found then raise exception 'not_found'; end if;
+  if not exists (select 1 from warranties where installation_id = i.id and status = 'active') then raise exception 'warranty_suspended'; end if;
   select * into t from service_tickets where installation_id = i.id and status <> 'solved' order by id desc limit 1;
   if t.id is null then
     insert into service_tickets (installation_id, problem, source) values (i.id, nullif(trim(p_problem), ''), 'portal') returning * into t;
-    perform notify(mgmt_ids() || i.sales_id, 'ticket', 'طلب صيانة ' || t.code || '، ' || i.code, i.customer_name || coalesce(': ' || nullif(trim(p_problem), ''), ''), 'ticket', t.id);
+    perform notify(mgmt_ids() || i.sales_id, 'ticket', 'طلب صيانة ' || t.code || '، ' || i.code,
+      i.customer_name || coalesce(' — ' || (select name from tech_teams where id = i.team_id), '') || coalesce(': ' || nullif(trim(p_problem), ''), ''), 'ticket', t.id);
+  elsif nullif(trim(p_problem), '') is not null and t.problem is distinct from trim(p_problem) then
+    -- asked again while the first request is open: the new words join the same request
+    update service_tickets set problem = concat_ws(E'\n', problem, trim(p_problem)) where id = t.id returning * into t;
   end if;
-  return jsonb_build_object('ticket', t.code, 'installation', i.code, 'customer', i.customer_name);
+  return jsonb_build_object('ticket', t.code, 'installation', i.code, 'customer', i.customer_name, 'phone', i.customer_phone, 'address', i.address,
+    'details', i.details, 'installed_on', i.scheduled_date, 'team', (select name from tech_teams where id = i.team_id), 'problem', t.problem);
 end $$;
 
 -- ───────────── after-sales ─────────────
@@ -1290,7 +1298,7 @@ create or replace function tickets_list(p_status text default 'open') returns js
 declare u app_users := me();
 begin
   return coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'code', t.code, 'status', t.status, 'problem', t.problem, 'at', t.created_at,
-      'installation', i.code, 'installation_id', i.id, 'customer', i.customer_name, 'phone', i.customer_phone, 'sales', s.name,
+      'installation', i.code, 'installation_id', i.id, 'customer', i.customer_name, 'phone', i.customer_phone, 'sales', s.name, 'team', i.team_text,
       'seen_by', a.name, 'solved_at', t.solved_at, 'solution', t.solution) order by t.status = 'solved', t.created_at desc)
     from service_tickets t join installations i on i.id = t.installation_id join app_users s on s.id = i.sales_id left join app_users a on a.id = t.seen_by
     where (can(u, 'manage') or i.sales_id is not distinct from u.id) and (p_status = 'all' or (p_status = 'open' and t.status <> 'solved') or t.status = p_status)), '[]');
@@ -2813,8 +2821,9 @@ begin
     from (select 1) x left join sales_targets t on t.user_id = p_user and t.month = m;
   select coalesce(sum((inst_money(i.id)->>'paid')::numeric), 0), count(*) into achieved, deals from installations i
     where i.sales_id = p_user and i.collected_at is not null and month_of((i.collected_at at time zone 'Africa/Cairo')::date) = m;
-  -- what he had already done this month before the system started counts the same
-  achieved := achieved + op_ach; deals := deals + op_deals;
+  -- what he had already done this month before the system started counts the same, and so does outside money put on his name
+  achieved := achieved + op_ach + (select coalesce(sum(o.amount), 0) from other_income o where o.sales_id = p_user and month_of(o.received_on) = m);
+  deals := deals + op_deals;
   select coalesce((select base_salary from sales_profiles where user_id = p_user), 0) into base;
   select coalesce(sum(amount) filter (where kind = 'bonus'), 0), coalesce(sum(amount) filter (where kind = 'deduction'), 0) into bonus, ded
     from sales_adjustments where user_id = p_user and month = m and not cancelled;
@@ -3219,7 +3228,7 @@ begin
       where (c.at at time zone 'Africa/Cairo')::date between f and t
       union all
       select jsonb_build_object('id', o.id, 'kind', 'other', 'other_kind', income_kind_name(o.kind), 'amount', o.amount, 'at', o.at, 'by', b.name, 'account', a.label,
-        'customer', o.source, 'note', o.note, 'movement_id', o.movement_id)
+        'customer', o.source, 'note', o.note, 'movement_id', o.movement_id, 'sales_id', o.sales_id, 'sales', (select name from app_users where id = o.sales_id))
       from other_income o join app_users b on b.id = o.by_user join cash_accounts a on a.id = o.account_id where o.received_on between f and t) q));
 end $$;
 
@@ -4007,6 +4016,123 @@ begin
       'to_collect', (select count(*) from installations where status = 'installed' and collected_at is null)));
 end $$;
 
+-- ───────────── technician teams ─────────────
+-- Every installation goes to one team; a maintenance request reaches the team that installed it.
+create table tech_teams (
+  id bigint generated always as identity primary key,
+  name text not null,
+  members bigint[] not null default '{}',     -- technicians in the team
+  created_at timestamptz not null default now()
+);
+alter table installations add column team_id bigint references tech_teams(id) on delete set null;
+-- Money from outside an installation can count for a salesperson, like an installation he brought.
+alter table other_income add column sales_id uuid references app_users(id);
+create trigger audit_tech_teams after insert or update or delete on tech_teams for each row execute function audit_trigger();
+
+create or replace function teams_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('manage');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'member_ids', to_jsonb(t.members),
+      'members', coalesce((select jsonb_agg(x.name order by x.name) from technicians x where x.id = any(t.members)), '[]'),
+      'jobs', (select count(*) from installations i where i.team_id = t.id)) order by t.name) from tech_teams t), '[]');
+end $$;
+
+create or replace function team_save(p_id bigint, p_name text, p_members jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('techs'); tid bigint := p_id;
+  ms bigint[] := coalesce((select array_agg(distinct v::bigint) from jsonb_array_elements_text(coalesce(p_members, '[]')) v where v::bigint in (select id from technicians)), '{}');
+begin
+  if coalesce(trim(p_name), '') = '' then raise exception 'name_required'; end if;
+  if tid is null then
+    insert into tech_teams (name, members) values (trim(p_name), ms) returning id into tid;
+  else
+    update tech_teams set name = trim(p_name), members = ms where id = tid;
+    if not found then raise exception 'not_found'; end if;
+  end if;
+  return jsonb_build_object('id', tid);
+end $$;
+
+-- Removing a team keeps the name written on its old installations.
+create or replace function team_delete(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('techs');
+begin
+  delete from tech_teams where id = p_id;
+  if not found then raise exception 'not_found'; end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Hand an installation to a team. A job not yet handed out becomes «distributed»; a later one just changes its team.
+create or replace function installation_set_team(p_id bigint, p_team bigint, p_note text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('distribute'); i installations; tm tech_teams; txt text;
+begin
+  select * into i from installations where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if i.status = 'cancelled' then raise exception 'already_cancelled'; end if;
+  select * into tm from tech_teams where id = p_team;
+  if not found then raise exception 'team_required'; end if;
+  txt := tm.name || coalesce(' — ' || nullif(trim(p_note), ''), '');
+  if i.status in ('new', 'seen', 'postponed') then
+    perform installation_status(p_id, 'distributed', txt);
+  else
+    update installations set team_text = txt, updated_at = now() where id = p_id;
+    perform log_event(p_id, 'team_set', jsonb_build_object('note', txt));
+  end if;
+  update installations set team_id = tm.id where id = p_id;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- A technician tried by mistake can be removed completely, as long as no money was paid to him.
+create or replace function tech_delete(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('techs');
+begin
+  if not exists (select 1 from technicians where id = p_id) then raise exception 'not_found'; end if;
+  if exists (select 1 from tech_money where tech_id = p_id) then raise exception 'tech_has_money'; end if;
+  delete from tech_days where tech_id = p_id;
+  delete from tech_week_wages where tech_id = p_id;
+  update tech_teams set members = array_remove(members, p_id) where p_id = any(members);
+  delete from technicians where id = p_id;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── who an installation or an outside payment counts for ─────────────
+create or replace function sales_people() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := me();
+begin
+  if not (can(u, 'manage') or can(u, 'collect')) then raise exception 'not_allowed:manage' using errcode = '42501'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name) order by name) from app_users where role = 'sales' and active), '[]');
+end $$;
+
+create or replace function installation_set_sales(p_id bigint, p_sales uuid) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); i installations; s app_users;
+begin
+  if not (can(u, 'collect') or can(u, 'owner')) then raise exception 'not_allowed:collect' using errcode = '42501'; end if;
+  select * into i from installations where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  select * into s from app_users where id = p_sales and role = 'sales' and active;
+  if not found then raise exception 'not_found'; end if;
+  if i.sales_id = s.id then return jsonb_build_object('ok', true); end if;
+  update installations set sales_id = s.id, updated_at = now() where id = p_id;
+  perform log_event(p_id, 'sales_set', jsonb_build_object('from', (select name from app_users where id = i.sales_id), 'to', s.name));
+  perform notify(array[s.id], 'installation_new', 'اتنسبتلك تركيبة ' || i.code, i.customer_name || ' — ' || u.name, 'installation', p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function income_set_sales(p_id bigint, p_sales uuid) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := me(); o other_income; s app_users;
+begin
+  if not (can(u, 'collect') or can(u, 'owner')) then raise exception 'not_allowed:collect' using errcode = '42501'; end if;
+  select * into o from other_income where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if p_sales is not null then
+    select * into s from app_users where id = p_sales and role = 'sales' and active;
+    if not found then raise exception 'not_found'; end if;
+  end if;
+  update other_income set sales_id = p_sales where id = p_id;
+  if p_sales is not null then
+    perform notify(array[s.id], 'income', 'اتنسبتلك تحصيلة ' || money_txt(o.amount) || ' جنيه', o.source || ' — ' || u.name, 'other_income', p_id);
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
 
 -- ===== 29_stock.sql =====
 -- ───────────── stock groups ─────────────
@@ -4214,7 +4340,9 @@ do $$ declare f text; begin
     'crm_calls(uuid, date, date)', 'crm_quote_gate()', 'quote_exception_request(text)', 'quote_exception_decide(bigint, boolean)', 'crm_set_priority(bigint, text)',
     'push_subscribe(text, text, text, text)', 'push_unsubscribe(text)', 'notify_send(jsonb, text, text)', 'announcements_list()', 'remove_request(text, bigint, text)', 'remove_decide(bigint, boolean)',
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
-    'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)'] loop
+    'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
+    'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)'] loop
