@@ -1046,19 +1046,26 @@ create or replace function day_name_ar(d date) returns text language sql immutab
   select (array['الحد', 'الاتنين', 'التلات', 'الأربع', 'الخميس', 'الجمعة', 'السبت'])[extract(dow from d)::int + 1]
 $$;
 create or replace function job_block(i installations) returns text language plpgsql stable security definer set search_path = public as $$
-declare m jsonb := inst_money(i.id); det text := nullif(trim(coalesce(i.details, '')), '');
+declare m jsonb := inst_money(i.id); det text := nullif(trim(coalesce(i.details, '')), ''); line text := '━━━━━━━━━━━━━━';
+  team text := coalesce((select name from tech_teams where id = i.team_id), nullif(trim(coalesce(i.team_text, '')), ''));
 begin
   return concat_ws(E'\n',
+    '*التيم: ' || coalesce(team, 'لسه ما اتحددش') || '*',
+    'رقم التركيبة: ' || i.code,
+    line,
     'اسم العميل: ' || i.customer_name,
     'رقم التليفون: ' || i.customer_phone,
     'العنوان بالتفصيل: ' || coalesce(nullif(trim(coalesce(i.address, '')), ''), '—'),
     'اللوكيشن: ' || coalesce(nullif(trim(coalesce(i.location_url, '')), ''), '—'),
-    'التركيبة عبارة عن' || case i.devices_count when 0 then '' when 1 then ' (جهاز واحد)' when 2 then ' (جهازين)' else ' (' || i.devices_count || case when i.devices_count <= 10 then ' أجهزة)' else ' جهاز)' end end || ':'
-      || case when det is null then ' —' when position(E'\n' in det) > 0 then E'\n' || det else ' ' || det end,
+    line,
+    '*التركيبة عبارة عن' || case i.devices_count when 0 then '' when 1 then ' (جهاز واحد)' when 2 then ' (جهازين)' else ' (' || i.devices_count || case when i.devices_count <= 10 then ' أجهزة)' else ' جهاز)' end end || ':*'
+      || case when det is null then ' —' else E'\n' || det end,
+    line,
     'الإجمالي: ' || money_txt((m->>'due')::numeric) || ' جنيه',
     case when coalesce(i.transport_amount, 0) > 0 then 'يشمل انتقالات: ' || money_txt(i.transport_amount) || ' جنيه' end,
-    case when (m->>'paid')::numeric > 0 then 'مدفوع مقدم: ' || money_txt((m->>'paid')::numeric) || ' جنيه — الباقي مع العميل: ' || money_txt((m->>'remaining')::numeric) || ' جنيه' end,
-    case when coalesce(i.team_text, '') <> '' then 'التيم: ' || i.team_text end,
+    case when (m->>'paid')::numeric > 0 then 'مدفوع مقدم: ' || money_txt((m->>'paid')::numeric) || ' جنيه' end,
+    case when (m->>'paid')::numeric > 0 then '*الباقي مع العميل: ' || money_txt((m->>'remaining')::numeric) || ' جنيه*' end,
+    case when coalesce(i.team_text, '') <> '' and i.team_text <> coalesce(team, '') then 'ملاحظة التوزيع: ' || i.team_text end,
     case when coalesce(i.sales_notes, '') <> '' then 'ملاحظات: ' || i.sales_notes end);
 end $$;
 create or replace function installation_team_text(p_id bigint) returns text language plpgsql stable security definer set search_path = public as $$
@@ -1066,7 +1073,8 @@ declare u app_users := must('manage'); i installations;
 begin
   select * into i from installations where id = p_id;
   if i.id is null then raise exception 'not_found'; end if;
-  return 'جدول يوم ' || day_name_ar(i.scheduled_date) || ' ' || to_char(i.scheduled_date, 'DD/MM') || coalesce(' — ' || nullif(trim(i.time_text), ''), '') || E'\n\n' || job_block(i);
+  return 'جدول يوم ' || day_name_ar(i.scheduled_date) || ' ' || to_char(i.scheduled_date, 'DD/MM') || coalesce(' — ' || nullif(trim(i.time_text), ''), '')
+    || E'\n\n' || job_block(i) || E'\n\nSeven Air';
 end $$;
 -- The whole day in one message: every job that day that is not cancelled, in time order.
 create or replace function installation_day_text(p_day date) returns text language plpgsql stable security definer set search_path = public as $$
@@ -1076,10 +1084,11 @@ begin
       order by (select case when h < 12 and r2.time_text ~ '(العصر|المغرب|بالليل|بليل)' then h + 12 else h end
                 from (select substring(translate(coalesce(r2.time_text, ''), '٠١٢٣٤٥٦٧٨٩', '0123456789') from '\d+')::int h) z) nulls last, r2.id loop
     n := n + 1;
-    out := out || E'\n\n' || n || ') ' || coalesce(nullif(trim(r.time_text), ''), 'من غير ميعاد') || E'\n' || job_block(r);
+    out := out || E'\n\n\n' || '*' || n || ') ' || coalesce(nullif(trim(r.time_text), ''), 'من غير ميعاد') || '*' || E'\n' || job_block(r);
   end loop;
   if n = 0 then raise exception 'empty'; end if;
-  return 'جدول يوم ' || day_name_ar(p_day) || ' ' || to_char(p_day, 'DD/MM') || ' — ' || case when n = 1 then 'تركيبة واحدة' when n = 2 then 'تركيبتين' when n <= 10 then n || ' تركيبات' else n || ' تركيبة' end || out;
+  return 'جدول يوم ' || day_name_ar(p_day) || ' ' || to_char(p_day, 'DD/MM') || ' — ' || case when n = 1 then 'تركيبة واحدة' when n = 2 then 'تركيبتين' when n <= 10 then n || ' تركيبات' else n || ' تركيبة' end
+    || out || E'\n\nSeven Air';
 end $$;
 
 -- ───────────── money in ─────────────
@@ -1261,7 +1270,7 @@ declare w warranties;
 begin
   select * into w from warranties where token = p_token;
   if not found then raise exception 'not_found'; end if;
-  -- everything on the same verified phone: one customer, several homes
+  -- the link opens this one installation only, nobody else's
   return jsonb_build_object('phone', w.phone, 'items', (select jsonb_agg(jsonb_build_object(
       'code', i.code, 'customer', i.customer_name, 'address', i.address, 'location_url', i.location_url, 'details', i.details,
       'devices', i.devices_count, 'installed_on', i.scheduled_date, 'team', (select t.name from tech_teams t where t.id = i.team_id), 'sales', s.name,
@@ -1269,7 +1278,7 @@ begin
       'days_left', greatest(x.ends_on - cairo_today(), 0),
       'open_ticket', (select jsonb_build_object('code', t.code, 'status', t.status, 'at', t.created_at) from service_tickets t
                       where t.installation_id = i.id and t.status <> 'solved' order by t.id desc limit 1)) order by x.id desc)
-    from warranties x join installations i on i.id = x.installation_id join app_users s on s.id = i.sales_id where x.phone = w.phone));
+    from warranties x join installations i on i.id = x.installation_id join app_users s on s.id = i.sales_id where x.id = w.id));
 end $$;
 
 create or replace function care_request(p_token text, p_code text, p_problem text) returns jsonb language plpgsql security definer set search_path = public as $$
@@ -1277,7 +1286,7 @@ declare w warranties; i installations; t service_tickets;
 begin
   select * into w from warranties where token = p_token;
   if not found then raise exception 'not_found'; end if;
-  select i2.* into i from installations i2 join warranties x on x.installation_id = i2.id where x.phone = w.phone and i2.code = p_code;
+  select i2.* into i from installations i2 where i2.id = w.installation_id and i2.code = p_code;
   if not found then raise exception 'not_found'; end if;
   if not exists (select 1 from warranties where installation_id = i.id and status = 'active') then raise exception 'warranty_suspended'; end if;
   select * into t from service_tickets where installation_id = i.id and status <> 'solved' order by id desc limit 1;
@@ -2387,7 +2396,7 @@ begin
   return jsonb_build_object('summary', case when can(u, 'see_money') then stock_value() end,
     'groups', (select coalesce(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'consumable', g.consumable) order by g.sort, g.id), '[]') from product_groups g where g.active),
     'items', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'sku', p.sku, 'name', p.name, 'kind', p.kind, 'size', p.size, 'unit', p.unit,
-        'qty', stock_qty(p.id), 'sale_price', p.sale_price, 'group_id', p.group_id, 'min_qty', p.min_qty, 'low', p.min_qty is not null and stock_qty(p.id) < p.min_qty,
+        'qty', stock_qty(p.id), 'sale_price', p.sale_price, 'group_id', p.group_id, 'from_quote', p.from_quote, 'label', product_label(p), 'min_qty', p.min_qty, 'low', p.min_qty is not null and stock_qty(p.id) < p.min_qty,
         'consumable', coalesce((select g.consumable from product_groups g where g.id = p.group_id), false),
         'has_opening', exists (select 1 from stock_moves m where m.product_id = p.id and m.kind = 'opening'),
         'moves', (select count(*) from stock_moves m where m.product_id = p.id),
@@ -2497,7 +2506,9 @@ declare i installations; it record; k record; cost numeric := 0; short text[] :=
 begin
   select * into i from installations where id = p_id for update;
   if i.stock_done_at is not null or not exists (select 1 from installation_items where installation_id = p_id) then return; end if;
-  for it in select x.product_id, x.qty, p.avg_cost, p.kind, p.name from installation_items x join products p on p.id = x.product_id where x.installation_id = p_id loop
+  -- a name that came from the quotes and was never received into the stock is not counted (a service like «فتحة كور», or a device not tracked yet)
+  for it in select x.product_id, x.qty, p.avg_cost, p.kind, p.name from installation_items x join products p on p.id = x.product_id where x.installation_id = p_id
+      and (not p.from_quote or exists (select 1 from stock_moves sm where sm.product_id = p.id and sm.kind in ('opening', 'purchase', 'adjust', 'count'))) loop
     insert into stock_moves (product_id, qty, unit_cost, kind, ref_type, ref_id, by_user) values (it.product_id, -it.qty, it.avg_cost, 'install', 'installation', p_id, auth.uid());
     cost := cost + it.qty * it.avg_cost;
     for k in select kp.part_id, kp.qty * it.qty q2, p.avg_cost from kit_parts kp join products p on p.id = kp.part_id where kp.device_id = it.product_id loop
@@ -4274,6 +4285,83 @@ update products p set group_id = (select g.id from product_groups g where g.name
   end)
 where p.group_id is null;
 
+-- ───────────── the quote names in the stock ─────────────
+-- Every device and extra in the quotes is a product by name (no prices here), so a job typed by hand
+-- picks the same exact names. A quote name is counted in the stock only once it is received into it.
+alter table products add column from_quote boolean not null default false, add column quote_name text;
+insert into product_groups (name, sort, consumable) select 'إضافات الكوتيشن', 9, false where not exists (select 1 from product_groups where name = 'إضافات الكوتيشن');
+
+-- How a product reads to the technicians: «بلاور BVN BDTX 150-B (6 بوصة)».
+create or replace function product_label(p products) returns text language sql stable set search_path = public as $$
+  select trim(p.name) || coalesce(' (' || nullif(trim(p.size), '') || ')', '')
+$$;
+
+do $$
+declare r record; g_metal bigint; g_plastic bigint; g_decor bigint; g_extra bigint;
+begin
+  select id into g_metal from product_groups where name = 'أجهزة معدن';
+  select id into g_plastic from product_groups where name = 'أجهزة بلاستيك';
+  select id into g_decor from product_groups where name = 'أجهزة ديكوري';
+  select id into g_extra from product_groups where name = 'إضافات الكوتيشن';
+  for r in select * from (values
+    ('بلاور BVN BDTX 100-B', '4 بوصة', 'بلاور BVN BDTX مقاس 4 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور BVN BDTX 125-B', '5 بوصة', 'بلاور BVN BDTX مقاس 5 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور BVN BDTX 150-B', '6 بوصة', 'بلاور BVN BDTX مقاس 6 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور BVN BDTX 200-B', '8 بوصة', 'بلاور BVN BDTX مقاس 8 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور BVN BDTX 250-B', '10 بوصة', 'بلاور BVN BDTX مقاس 10 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور BVN BDTX 315-B', '12 بوصة', 'بلاور BVN BDTX مقاس 12 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور BVN BDTX 355-B', '14 بوصة', 'بلاور BVN BDTX مقاس 14 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور BVN بلاستيك 125', '5 بوصة', 'بلاور BVN بلاستيك مقاس 5 بوصة', 'device', g_plastic, 'قطعة'),
+    ('بلاور BVN بلاستيك 150', '6 بوصة', 'بلاور BVN بلاستيك مقاس 6 بوصة', 'device', g_plastic, 'قطعة'),
+    ('بلاور BVN بلاستيك 200', '8 بوصة', 'بلاور BVN بلاستيك مقاس 8 بوصة', 'device', g_plastic, 'قطعة'),
+    ('بلاور Blauberg 125', '5 بوصة', 'بلاور Blauberg مقاس 5 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور Blauberg 150', '6 بوصة', 'بلاور Blauberg مقاس 6 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور Blauberg 200', '8 بوصة', 'بلاور Blauberg مقاس 8 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور Blauberg 250', '10 بوصة', 'بلاور Blauberg مقاس 10 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور Blauberg 315', '12 بوصة', 'بلاور Blauberg مقاس 12 بوصة', 'device', g_metal, 'قطعة'),
+    ('بلاور Blauberg Turbo 125', '5 بوصة', 'بلاور Blauberg Turbo مقاس 5 بوصة', 'device', g_plastic, 'قطعة'),
+    ('بلاور Blauberg Turbo 150', '6 بوصة', 'بلاور Blauberg Turbo مقاس 6 بوصة', 'device', g_plastic, 'قطعة'),
+    ('بلاور Blauberg Turbo 200', '8 بوصة', 'بلاور Blauberg Turbo مقاس 8 بوصة', 'device', g_plastic, 'قطعة'),
+    ('بلاور Turbo صيني 150', '6 بوصة', 'بلاور Turbo مقاس 6 بوصة', 'device', g_plastic, 'قطعة'),
+    ('بلاور Turbo صيني 200', '8 بوصة', 'بلاور Turbo مقاس 8 بوصة', 'device', g_plastic, 'قطعة'),
+    ('شفاط Valco ديكوري', null, 'شفاط Valco ديكوري', 'device', g_decor, 'قطعة'),
+    ('تأسيسة هود', null, 'تأسيسة هود', 'extra', g_extra, 'قطعة'),
+    ('صاج', '5 بوصة', 'صاج 5 بوصة', 'extra', g_extra, 'متر'),
+    ('صاج', '6 بوصة', 'صاج 6 بوصة', 'extra', g_extra, 'متر'),
+    ('شاتر خارجي', null, 'شاتر خارجي', 'extra', g_extra, 'قطعة'),
+    ('جريلة فاينال لوك', null, 'جريلة فاينال لوك', 'extra', g_extra, 'قطعة'),
+    ('فتحة كور', null, 'فتحة كور', 'extra', g_extra, 'قطعة'),
+    ('مسلوب', null, 'مسلوب', 'extra', g_extra, 'قطعة'),
+    ('كوع', null, 'كوع', 'extra', g_extra, 'قطعة')) v(name, size, qname, kind, grp, unit) loop
+    if not exists (select 1 from products where quote_name = r.qname) then
+      insert into products (name, size, kind, unit, group_id, from_quote, quote_name) values (r.name, r.size, r.kind, r.unit, r.grp, true, r.qname);
+    end if;
+  end loop;
+end $$;
+
+-- The job's description: management can add to it or correct it at any time, even after collection.
+create or replace function installation_details_set(p_id bigint, p_details text, p_devices int) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); i installations;
+begin
+  select * into i from installations where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if coalesce(trim(p_details), '') = '' then raise exception 'details_required'; end if;
+  update installations set details = trim(p_details), devices_count = greatest(coalesce(p_devices, devices_count), 0), updated_at = now() where id = p_id;
+  perform log_event(p_id, 'details_set', jsonb_build_object('before', i.details, 'devices_before', i.devices_count));
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Every warranty link with its customer, for Mana to keep: if the system ever moves, the same links
+-- (restored from the backup) or a new address with the same keys can be sent to everyone again.
+create or replace function warranties_export() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('owner');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('code', i.code, 'customer', i.customer_name, 'phone', w.phone, 'address', i.address,
+      'installed_on', i.scheduled_date, 'starts_on', w.starts_on, 'ends_on', w.ends_on, 'status', w.status, 'token', w.token, 'details', i.details,
+      'team', coalesce((select name from tech_teams where id = i.team_id), i.team_text), 'sales', s.name) order by w.id)
+    from warranties w join installations i on i.id = w.installation_id join app_users s on s.id = i.sales_id), '[]');
+end $$;
+
 
 -- ===== 40_first_setup.sql =====
 -- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
@@ -4342,7 +4430,7 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)'] loop
