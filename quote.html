@@ -529,7 +529,7 @@ function report() {
   const q = quote(), sig = JSON.stringify([q.client, q.phone, q.net, q.items.map(l => [l.name, l.qty, l.price])]);
   if (sig === reported) return; reported = sig;
   parent.postMessage({ type:'seven-quote', kind:'simple', customer:q.client, phone:q.phone, total:q.net,
-    items:[...q.items.map(l => ({ name:l.name, detail:l.detail || '', qty:l.qty, price:l.price })),
+    items:[...q.items.map(l => ({ name:l.name, detail:l.detail || '', qty:l.qty, price:l.price, blower:!!l.blower })),
       ...(q.discount ? [{ name:'خصم', price:-q.discount }] : []), ...(q.transport ? [{ name:'انتقالات', price:q.transport }] : [])] }, location.origin);
 }
 async function send() {

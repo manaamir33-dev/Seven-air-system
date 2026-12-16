@@ -502,3 +502,14 @@ button.kv { color: inherit; text-align: start; }
 
 .kv.cnt { align-items: center; }
 .kv.cnt .in { padding: 10px 12px; text-align: center; }
+
+/* monthly report */
+.rep h4 small { font-weight: 400; color: var(--text3); font-size: 13px; }
+.rep .kv .k small { color: var(--text3); font-size: 12px; }
+.rep .kv .v { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.dl { font-size: 12px; font-weight: 600; color: var(--text3); white-space: nowrap; }
+.dl.good { color: #57D9A3; }
+.dl.bad { color: #FF8A95; }
+.replist { margin-top: 12px; font-size: 13.5px; }
+.replist b { display: block; margin-bottom: 4px; color: var(--text2); font-weight: 500; }
+.replist div { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; border-bottom: 1px solid var(--line); }
