@@ -108,7 +108,23 @@ const ERR = {
   chat_too_long: 'الشات كبير أوي. صدّره من غير ميديا.',
   daily_cap: 'وصلت الحد اليومي (4 شاتات للسيلز ده النهارده).',
   bad_score: 'حصلت مشكلة في النتيجة، جرّب تاني.',
+  bad_dow: 'اختار يوم الميتنج.',
+  bad_time: 'اختار ساعة صح.',
+  summary_short: 'الملخص قصير. اكتب اللي اتقال واللي اتفقتوا عليه (40 حرف على الأقل).',
+  summary_long: 'الملخص طويل أوي، اختصره.',
+  summary_future: 'الميتنج لسه ما حصلش، اكتب الملخص بعده.',
+  no_meeting: 'الميتنج مش موجود.',
+  meeting_closed: 'الميتنج ده اتقفل وما ينفعش يتعدّل.',
+  bad_day: 'اختار يوم من النهارده لحد شهرين.',
+  day_taken: 'السيلز ده عنده ميتنج تاني في اليوم ده.',
+  note_short: 'اكتب سطر عن اللي عملته (10 حروف على الأقل).',
+  not_found: 'العنصر ده مش موجود.',
+  already_answered: 'السؤال ده اتجاوب قبل كده.',
+  bad_pick: 'اختار إجابة من 1 لـ 4.',
 };
+const DAYN = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const dayLbl = (iso) => DAYN[dow(String(iso).slice(0, 10))] + ' ' + dm(iso);
+const tm = (t) => { const [h, m] = String(t || '12:00').split(':').map(Number); return ((h % 12) || 12) + ':' + String(m).padStart(2, '0') + (h >= 12 ? ' م' : ' ص'); };
 const errText = (e) => {
   const m = String((e && e.message) || e || '');
   for (const k of Object.keys(ERR)) if (m.includes(k)) return ERR[k];
@@ -163,7 +179,7 @@ async function readChatFile(file) {
 
 export function mount(root, ctx) {
   const rpc = ctx.rpc;
-  const S = { tab: 'today', day: cairoToday(), range: 'week', home: null, team: null, study: null, lesson: null, drills: null, notes: null, chats: null, cf: { rep: '', outcome: 'closed', text: '', name: '' },
+  const S = { tab: 'today', day: cairoToday(), range: 'week', home: null, team: null, study: null, lesson: null, drills: null, notes: null, chats: null, meet: null, cf: { rep: '', outcome: 'closed', text: '', name: '' },
     msg: {}, busy: false, picks: {}, showMore: false, openForm: null, loadErr: null };
 
   if (!document.getElementById('gw-style')) {
@@ -184,6 +200,7 @@ export function mount(root, ctx) {
       if (what === 'drills') S.drills = await call('grow_drills');
       if (what === 'notes') S.notes = await call('grow_notes');
       if (what === 'chats') S.chats = await call('grow_chats');
+      if (what === 'meet') S.meet = await call('grow_meetings');
     } catch (e) { S.loadErr = errText(e); }
     render();
   }
@@ -195,14 +212,20 @@ export function mount(root, ctx) {
     return c.reps.some((r) => Number(r.today) < Number(c.target));
   }
 
+  function meetDue() {
+    const m = S.meet; if (!m) return false;
+    const has = {}; m.slots.forEach((x) => { has[x.rep_id] = 1; });
+    return m.reps.some((r) => !has[r.id]) || m.items.some((i) => i.status === 'planned' && i.day < m.today);
+  }
+
   function header() {
     const h = S.home;
     const open = h && h.open_drills > 0;
     return '<a class="gback" href="#/money">‹ رجوع</a>'
       + '<div style="margin:2px 0 8px"><h1>تطويري</h1><div class="gsub" style="margin-top:2px">أرقام فريقك، قراراتك، ومذاكرتك في مكان واحد</div></div>'
       + '<div class="tabs">'
-      + [['today', 'اليوم'], ['team', 'الفريق'], ['study', 'مذاكرة'], ['drills', 'مواقف'], ['chats', 'الشاتات'], ['notes', 'المدرب']].map(([k, t]) =>
-        '<button class="tab' + (S.tab === k ? ' on' : '') + '" data-act="tab" data-v="' + k + '">' + t + ((k === 'drills' && open) || (k === 'chats' && chatsDue()) ? '<span class="gdot"></span>' : '') + '</button>').join('')
+      + [['today', 'اليوم'], ['team', 'الفريق'], ['meet', 'الميتنجات'], ['study', 'مذاكرة'], ['drills', 'مواقف'], ['chats', 'الشاتات'], ['notes', 'المدرب']].map(([k, t]) =>
+        '<button class="tab' + (S.tab === k ? ' on' : '') + '" data-act="tab" data-v="' + k + '">' + t + ((k === 'drills' && open) || (k === 'chats' && chatsDue()) || (k === 'meet' && meetDue()) ? '<span class="gdot"></span>' : '') + '</button>').join('')
       + '</div>';
   }
 
@@ -400,6 +423,60 @@ export function mount(root, ctx) {
     return html;
   }
 
+  function agendaHtml(a) {
+    if (!a) return '<div class="mut" style="margin-top:8px">المدرب بيجهز محور الميتنج قبلها بيوم، هيظهر هنا: هتتكلموا في إيه بالظبط وتشرحه إزاي.</div>';
+    const li = (arr, fn) => (arr || []).map((x) => '<div class="li"><span>' + fn(x) + '</span></div>').join('');
+    return '<div class="rv"><div class="note-b" style="margin-top:8px"><b>' + esc(a.topic || '') + '</b>' + (a.why ? '<br>' + esc(a.why) : '') + '</div>'
+      + (a.goal ? '<h4>الهدف من الميتنج</h4><div class="note-b">' + esc(a.goal) + '</div>' : '')
+      + (a.points && a.points.length ? '<h4>هتتكلموا في إيه وتشرحه إزاي</h4>' + li(a.points, (p) => '<b>' + esc(p.title) + '</b><br>' + esc(p.say)) : '')
+      + (a.ask && a.ask.length ? '<h4>اسأله</h4>' + li(a.ask, (x) => esc(x)) : '') + '</div>';
+  }
+
+  function viewMeet() {
+    const m = S.meet; if (!m) return '<div class="gskel"></div><div class="gskel"></div>';
+    const t = m.today, slotOf = {}; m.slots.forEach((x) => { slotOf[x.rep_id] = x; });
+    const need = m.items.filter((i) => i.status === 'planned' && i.day < t);
+    const next = m.items.filter((i) => i.status === 'planned' && i.day >= t).sort((a, b) => (a.day < b.day ? -1 : 1));
+    const done = m.items.filter((i) => i.status === 'done');
+    let html = '<div class="gsub" style="margin-top:6px">ميتنج أسبوعي مع كل سيلز في يوم ثابت. المدرب يجهز لك قبلها هتتكلموا في إيه، وأنت تكتب ملخصها بعدها، ومنه بيطلع تاسكات وأسئلة للسيلز. الكوتيشنز بتتقفل عليه لحد ما يخلصهم.</div>';
+    const noSlot = m.reps.filter((r) => !slotOf[r.id]);
+    if (noSlot.length) html += '<div class="card" style="border-color:var(--amber)"><h2>حدد ميعاد الميتنج</h2><div class="gsub">لسه ما حددتش يوم الميتنج لـ: ' + noSlot.map((r) => esc(r.name)).join('، ') + '. حدده من تحت.</div></div>';
+    need.forEach((i) => {
+      html += '<div class="card" style="border-color:var(--amber)"><div class="grow"><div class="grow"><h2>اكتب ملخص ميتنج ' + esc(i.name) + '</h2><div class="mut">' + dayLbl(i.day) + '</div></div><span class="gpill a">مستني ملخصك</span></div>'
+        + '<div class="gsub" style="margin-top:6px">اكتب اتكلمتوا في إيه، واتفقتوا على إيه، وإيه اللي غلط فيه. المدرب هيطلّع منه تاسكات وأسئلة لـ' + esc(i.name) + '.</div>'
+        + '<textarea class="inp" id="gw-sum' + i.id + '" style="margin-top:8px;min-height:120px"></textarea>'
+        + '<button class="btn primary full" style="margin-top:10px" data-act="sumsave" data-id="' + i.id + '"' + (S.busy ? ' disabled' : '') + '>احفظ الملخص</button>' + msgHtml('sum' + i.id) + '</div>';
+    });
+    html += '<h2 style="margin:18px 2px 6px">الجاية</h2>';
+    html += next.length ? next.map((i) => '<div class="card"><div class="grow"><div class="grow"><h2>' + esc(i.name) + '</h2><div class="mut">' + dayLbl(i.day) + ' · ' + tm(i.at_time) + '</div></div>'
+      + (i.day === t ? '<span class="gpill a">النهارده</span>' : '') + '</div>' + agendaHtml(i.agenda) + '</div>').join('') : '<div class="gsub">مفيش ميتنجات جاية. حدد يوم كل سيلز من تحت.</div>';
+    html += '<h2 style="margin:18px 2px 6px">تقرير الفريق</h2>';
+    html += m.reps.map((r) => '<div class="card"><h3>' + esc(r.name) + '</h3>'
+      + '<div class="fn"><span class="t">أسئلة الأسبوع</span><div class="bar"><b style="width:' + (Number(r.answered7) ? Math.round(Number(r.right7) / Number(r.answered7) * 100) : 0) + '%"></b></div><span class="n">' + num(r.right7) + '/' + num(r.answered7) + ' صح</span></div>'
+      + '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">'
+      + '<span class="gpill' + (Number(r.open_q) ? ' a' : ' g') + '">سؤال مستني: ' + num(r.open_q) + '</span>'
+      + '<span class="gpill' + (Number(r.late_t) ? ' a' : '') + '">تاسكات مفتوحة: ' + num(r.open_t) + (Number(r.late_t) ? ' (متأخر ' + num(r.late_t) + ')' : '') + '</span>'
+      + '<span class="gpill g">خلّص الأسبوع ده: ' + num(r.done_t7) + '</span>'
+      + (Number(r.missing_summary) ? '<span class="gpill a">ملخص ناقص: ' + num(r.missing_summary) + '</span>' : '') + '</div></div>').join('');
+    html += '<h2 style="margin:18px 2px 6px">ميعاد كل سيلز</h2>';
+    html += m.reps.map((r) => {
+      const sl = slotOf[r.id], d0 = sl ? sl.dow : 6;
+      return '<div class="card"><div class="grow"><h3>' + esc(r.name) + '</h3>' + (sl ? '<span class="gpill g">' + DAYN[sl.dow] + ' · ' + tm(sl.at_time) + '</span>' : '<span class="gpill a">لسه</span>') + '</div>'
+        + '<div style="display:flex;gap:8px;margin-top:10px"><select class="inp" id="gw-sd' + r.id + '" style="flex:1">'
+        + [6, 0, 1, 2, 3, 4].map((x) => '<option value="' + x + '"' + (x === d0 ? ' selected' : '') + '>' + DAYN[x] + '</option>').join('') + '</select>'
+        + '<input class="inp" type="time" id="gw-st' + r.id + '" value="' + (sl ? sl.at_time : '12:00') + '" style="flex:1"></div>'
+        + '<button class="btn primary sm" style="margin-top:10px" data-act="slotset" data-id="' + r.id + '"' + (S.busy ? ' disabled' : '') + '>' + (sl ? 'غيّر الميعاد' : 'احفظ الميعاد') + '</button>' + msgHtml('slot' + r.id) + '</div>';
+    }).join('');
+    if (done.length) {
+      html += '<h2 style="margin:18px 2px 6px">ميتنجات فاتت</h2>';
+      html += done.slice(0, 8).map((i) => '<div class="card"><div class="grow"><div class="grow"><h3>' + esc(i.name) + '</h3><div class="mut">' + dayLbl(i.day) + '</div></div>'
+        + (i.coach_at ? '<span class="gpill g">اتحوّل لتاسكات</span>' : '<span class="gpill a">المدرب لسه ما قراهاش</span>') + '</div>'
+        + '<div class="note-b" style="margin-top:8px">' + esc(i.summary) + '</div>'
+        + (i.tasks.length ? '<h4 class="glbl">التاسكات</h4>' + i.tasks.map((k) => '<div class="li"><span>' + (k.status === 'done' ? '✓ ' : '… ') + esc(k.title) + ' <span class="mut">(لحد ' + dm(k.due) + ')</span>' + (k.note ? '<br><span class="mut">' + esc(k.note) + '</span>' : '') + '</span></div>').join('') : '') + '</div>').join('');
+    }
+    return html;
+  }
+
   function viewNotes() {
     if (!S.notes) return '<div class="gskel"></div>';
     const kinds = { weekly: 'أسبوعي', monthly: 'شهري', alert: 'تنبيه', welcome: 'ترحيب' };
@@ -410,7 +487,7 @@ export function mount(root, ctx) {
   function render() {
     const keep = { y: window.scrollY };
     const focusId = document.activeElement && document.activeElement.id;
-    const vals = {}; root.querySelectorAll('input:not([type=file]),textarea').forEach((el) => { if (el.id) vals[el.id] = el.value; });
+    const vals = {}; root.querySelectorAll('input:not([type=file]),textarea,select').forEach((el) => { if (el.id) vals[el.id] = el.value; });
     let body = '';
     if (S.loadErr) body = '<div class="err">' + esc(S.loadErr) + '</div>';
     else if (S.tab === 'today') body = viewToday();
@@ -418,6 +495,7 @@ export function mount(root, ctx) {
     else if (S.tab === 'study') body = viewStudy();
     else if (S.tab === 'drills') body = viewDrills();
     else if (S.tab === 'chats') body = viewChats();
+    else if (S.tab === 'meet') body = viewMeet();
     else body = viewNotes();
     root.innerHTML = '<div class="screen">' + header() + body + '</div>';
     Object.keys(vals).forEach((id) => { const el = root.querySelector('#' + CSS.escape(id)); if (el && vals[id] !== '') el.value = vals[id]; });
@@ -429,7 +507,7 @@ export function mount(root, ctx) {
 
   async function act(el) {
     const a = el.dataset.act, v = el.dataset.v, id = el.dataset.id;
-    if (a === 'tab') { S.tab = v; S.lesson = null; render(); if (v === 'today') load('home'); if (v === 'team') load('team'); if (v === 'study') load('study'); if (v === 'drills') load('drills'); if (v === 'notes') load('notes'); if (v === 'chats') load('chats'); return; }
+    if (a === 'tab') { S.tab = v; S.lesson = null; render(); if (v === 'today') load('home'); if (v === 'team') load('team'); if (v === 'study') load('study'); if (v === 'drills') load('drills'); if (v === 'notes') load('notes'); if (v === 'meet') load('meet'); if (v === 'chats') load('chats'); return; }
     if (a === 'day') { S.day = v; render(); return; }
     if (a === 'range') { S.range = v; render(); return; }
     if (a === 'more') { S.showMore = !S.showMore; render(); return; }
@@ -476,6 +554,15 @@ export function mount(root, ctx) {
         S.cf = { rep: S.cf.rep, outcome: S.cf.outcome === 'closed' ? 'open' : 'closed', text: '', name: '', msgs: 0 };
         setMsg('chat', 'ok', 'اترفع. المدرب هيقراه ويكتب ملاحظاته هنا.');
         S.chats = await call('grow_chats');
+      } else if (a === 'slotset') {
+        setMsg('slot' + id, '', '');
+        await call('grow_meet_slot_set', { p_rep: id, p_dow: Number(val('gw-sd' + id)), p_time: val('gw-st' + id) });
+        setMsg('slot' + id, 'ok', 'اتحفظ. الميتنجات الجاية اتظبطت.');
+        S.meet = await call('grow_meetings');
+      } else if (a === 'sumsave') {
+        setMsg('sum' + id, '', '');
+        await call('grow_meet_summary', { p_id: Number(id), p_text: val('gw-sum' + id) });
+        S.meet = await call('grow_meetings');
       } else if (a === 'drill') {
         setMsg('d' + id, '', '');
         await call('grow_drill_answer', { p_id: Number(id), p_answer: val('gw-d' + id) });
@@ -483,7 +570,7 @@ export function mount(root, ctx) {
         S.drills = await call('grow_drills');
       }
     } catch (e) {
-      const key = a === 'close' ? 'close' : a === 'ord' ? 'ord' : a === 'save1' ? 'o' + id : a === 'finish' ? 'lesson' : a === 'chatadd' ? 'chat' : 'd' + id;
+      const key = a === 'close' ? 'close' : a === 'ord' ? 'ord' : a === 'save1' ? 'o' + id : a === 'finish' ? 'lesson' : a === 'chatadd' ? 'chat' : a === 'slotset' ? 'slot' + id : a === 'sumsave' ? 'sum' + id : 'd' + id;
       setMsg(key, 'err', errText(e));
     }
     S.busy = false; render();
@@ -504,5 +591,84 @@ export function mount(root, ctx) {
     }
     render();
   });
-  render(); load('home'); load('chats');
+  render(); load('home'); load('chats'); load('meet');
+}
+
+// ───────── sales rep side: today's question, tasks, next meeting (#/daily) ─────────
+export function mountRep(root, ctx) {
+  const rpc = ctx.rpc;
+  const S = { d: null, err: null, busy: false, msg: {} };
+  if (!document.getElementById('gw-style')) {
+    const st = document.createElement('style'); st.id = 'gw-style'; st.textContent = STYLE; document.head.appendChild(st);
+  }
+  root.classList.add('gw');
+  const setMsg = (k, kind, text) => { S.msg[k] = text ? { kind, text } : null; };
+  const msgHtml = (k) => (S.msg[k] ? '<div class="' + (S.msg[k].kind === 'ok' ? 'ok' : 'err') + '">' + esc(S.msg[k].text) + '</div>' : '');
+  async function load() {
+    try { S.d = await rpc('rep_daily', {}); S.err = null; } catch (e) { S.err = errText(e).replace('الصفحة دي لمحمد ومانا بس.', 'الصفحة دي للسيلز.'); }
+    render();
+  }
+  function gateHtml(g) {
+    if (!g) return '';
+    if (!g.blocked) return '<div class="ok">كل حاجة خلصانة. الكوتيشنز مفتوحة.</div><a class="btn primary full" style="margin-top:10px" href="#/quotes">افتح الكوتيشنز</a>';
+    const need = [];
+    if (Number(g.daily_q)) need.push('جاوب سؤال النهارده');
+    if (Number(g.daily_t)) need.push('خلّص ' + g.daily_t + ' تاسك متأخر');
+    if (g.reason === 'calls') need.push('كلّم العملاء اللي بعتلهم كوتيشن');
+    return '<div class="err"><b>الكوتيشنز مقفولة</b><br>' + need.map((x) => '• ' + esc(x)).join('<br>') + '<br>أول ما تخلّصهم هتتفتح لوحدها.</div>'
+      + (g.reason === 'calls' ? '<a class="btn full" style="margin-top:10px" href="#/customers">روح للعملاء</a>' : '');
+  }
+  function qHtml(q) {
+    const done = q.pick != null;
+    let h = '<div class="card"><div class="grow"><div class="grow"><div class="mut">' + (q.source === 'retry' ? 'إعادة سؤال غلطت فيه قبل كده' : q.source === 'meeting' ? 'من الميتنج بتاعك' : 'من شغلك الفعلي') + (q.topic ? ' · ' + esc(q.topic) : '') + '</div>'
+      + '<h3 style="margin-top:4px;line-height:1.8">' + esc(q.q) + '</h3></div>' + (done ? (q.ok ? '<span class="gpill g">صح</span>' : '<span class="gpill a">غلط</span>') : '<span class="gpill a">مستني إجابتك</span>') + '</div>';
+    q.opts.forEach((o, j) => {
+      let cls = '';
+      if (done) cls = j === q.correct ? ' ok' : (q.pick === j ? ' no' : '');
+      h += '<button class="opt' + cls + '" data-act="qpick" data-id="' + q.id + '" data-o="' + j + '"' + (done || S.busy ? ' disabled' : '') + '><span class="ix">' + (j + 1) + '</span><span>' + esc(o) + '</span></button>';
+    });
+    if (done) {
+      h += q.ok
+        ? '<div class="xp ok"><b>✓ إجابة صح.</b> ' + esc(q.expl[q.pick]) + '</div>'
+        : '<div class="xp no"><b>✗ إجابتك غلط.</b> ' + esc(q.expl[q.pick]) + '<br><b>الصح هو رقم ' + (q.correct + 1) + ':</b> ' + esc(q.opts[q.correct]) + '<br>' + esc(q.expl[q.correct]) + '</div>';
+      if (q.why) h += '<div class="xp"><b>ليه اتسألت السؤال ده؟</b> ' + esc(q.why) + '</div>';
+      if (!q.ok) h += '<div class="mut" style="margin:6px 2px 0">هيرجع لك السؤال ده تاني بعد يومين.</div>';
+    }
+    return h + msgHtml('q' + q.id) + '</div>';
+  }
+  function render() {
+    const vals = {}; root.querySelectorAll('textarea').forEach((el) => { if (el.id) vals[el.id] = el.value; });
+    const d = S.d; let body;
+    if (S.err) body = '<div class="err">' + esc(S.err) + '</div>';
+    else if (!d) body = '<div class="gskel"></div><div class="gskel"></div>';
+    else {
+      const qs = d.qs || [], tasks = d.tasks || [], open = tasks.filter((k) => k.status === 'open'), fin = tasks.filter((k) => k.status !== 'open');
+      body = gateHtml(d.gate);
+      body += '<h2 style="margin:18px 2px 6px">سؤال النهارده</h2>';
+      body += qs.length ? qs.map(qHtml).join('') : '<div class="gsub">مفيش سؤال النهارده. المدرب بيجهز أسئلة جديدة من شغلك كل ليلة.</div>';
+      body += '<h2 style="margin:18px 2px 6px">التاسكات المطلوبة منك</h2>';
+      body += open.length ? open.map((k) => '<div class="card"><div class="grow"><div class="grow"><h3 style="line-height:1.7">' + esc(k.title) + '</h3><div class="mut">لحد ' + dayLbl(k.due) + '</div></div>' + (k.late ? '<span class="gpill a">متأخر</span>' : '') + '</div>'
+        + (k.detail ? '<div class="note-b">' + esc(k.detail) + '</div>' : '')
+        + '<textarea class="inp" id="gw-tn' + k.id + '" style="margin-top:10px" placeholder="عملتها إزاي؟ اكتب سطر"></textarea>'
+        + '<button class="btn primary sm" style="margin-top:10px" data-act="taskdone" data-id="' + k.id + '"' + (S.busy ? ' disabled' : '') + '>خلّصتها</button>' + msgHtml('t' + k.id) + '</div>').join('')
+        : '<div class="gsub">مفيش تاسكات مفتوحة.</div>';
+      if (fin.length) body += '<div class="mut" style="margin:10px 2px 0">خلّصتها الأسبوع ده: ' + fin.map((k) => esc(k.title)).join(' · ') + '</div>';
+      if (d.meeting) body += '<div class="card" style="margin-top:14px"><h3>ميتنجك الجاي</h3><div class="gsub">' + dayLbl(d.meeting.day) + ' · ' + tm(d.meeting.at_time) + '</div></div>';
+      if (d.stats && Number(d.stats.answered)) body += '<div class="mut" style="margin:12px 2px 0">آخر 30 يوم: ' + num(d.stats.right) + ' إجابة صح من ' + num(d.stats.answered) + '</div>';
+    }
+    root.innerHTML = '<div class="screen"><a class="gback" href="#/">‹ رجوع</a><div style="margin:2px 0 8px"><h1>سؤالك وتاسكاتك</h1><div class="gsub" style="margin-top:2px">سؤال كل يوم من شغلك، وتاسكات من ميتنجك. الكوتيشنز بتتفتح لما تخلّصهم.</div></div>' + body + '</div>';
+    Object.keys(vals).forEach((id) => { const el = root.querySelector('#' + CSS.escape(id)); if (el && vals[id] !== '') el.value = vals[id]; });
+  }
+  root.addEventListener('click', async (ev) => {
+    const el = ev.target.closest('[data-act]'); if (!el || !root.contains(el)) return;
+    ev.preventDefault(); if (S.busy) return;
+    const a = el.dataset.act, id = el.dataset.id; S.busy = true; render();
+    try {
+      if (a === 'qpick') { setMsg('q' + id, '', ''); await rpc('rep_q_answer', { p_id: Number(id), p_pick: Number(el.dataset.o) }); }
+      else if (a === 'taskdone') { setMsg('t' + id, '', ''); const ta = root.querySelector('#gw-tn' + id); await rpc('rep_task_done', { p_id: Number(id), p_note: ta ? ta.value : '' }); }
+      S.d = await rpc('rep_daily', {});
+    } catch (e) { setMsg((a === 'qpick' ? 'q' : 't') + id, 'err', errText(e)); }
+    S.busy = false; render();
+  });
+  render(); load();
 }
