@@ -246,14 +246,23 @@ export function mount(root, ctx) {
       + '<div class="mut" style="margin-top:6px">قفلت ' + num(h.closed_14) + ' من ' + num(h.days_14) + ' يوم شغل في آخر أسبوعين</div></div></div></div>';
 
     // daily close
-    html += '<div class="card"><div class="grow"><div class="grow"><h2>قفلة اليوم</h2><div class="gsub">رقم واحد بس: كام رسالة جديدة جت النهارده؟</div></div>'
+    html += '<div class="card"><div class="grow"><div class="grow"><h2>قفلة اليوم</h2><div class="gsub">إجمالي شاتات كل سيلز الليلة، والباقي السيستم يحسبه</div></div>'
       + (cur ? '<span class="gpill g">اتقفل ✓</span>' : fri ? '<span class="gpill">إجازة</span>' : '<span class="gpill a">لسه</span>') + '</div>';
     if (fri) {
       html += '<div class="gsub" style="margin-top:10px">الجمعة إجازة. استريح.</div>';
     } else {
       if (yOpen) html += '<div class="gseg"><button class="' + (S.day === t ? 'on' : '') + '" data-act="day" data-v="' + t + '">النهارده</button><button class="' + (S.day !== t ? 'on' : '') + '" data-act="day" data-v="' + addDays(t, -1) + '">امبارح (ناقص)</button></div>';
       const v = cur ? cur : { msgs: '', win: '', problem: '', tomorrow: '' };
-      html += '<label class="glbl" for="gw-msgs">عدد الرسايل الجديدة</label><input id="gw-msgs" class="inp num" inputmode="numeric" pattern="[0-9]*" placeholder="0" value="' + esc(v.msgs) + '">'
+      const reps = h.reps || [];
+      html += '<div class="gsub" style="margin-top:10px">اكتب لكل سيلز إجمالي الشاتات اللي معاه الليلة. السيستم بيطرح إجمالي آخر قفلة ويطلّع الجديد.</div>';
+      reps.forEach((r) => {
+        const val = S.day === t && r.today_total != null ? r.today_total : '';
+        const nw = r.today_new != null && S.day === t ? ' · جديد النهارده: <b>' + num(r.today_new) + '</b>' : '';
+        html += '<label class="glbl" for="gw-rep-' + esc(r.id) + '">' + esc(r.name) + (r.last_total != null ? ' <span class="mut">(آخر قفلة ' + num(r.last_total) + ')</span>' : ' <span class="mut">(أول مرة: نقطة البداية)</span>') + '</label>'
+          + '<input id="gw-rep-' + esc(r.id) + '" data-rep="' + esc(r.id) + '" class="inp num" inputmode="numeric" pattern="[0-9]*" placeholder="إجمالي الشاتات" value="' + esc(val) + '">'
+          + '<div class="mut" style="margin-top:4px">كوتيشن النهارده: ' + num(r.quotes) + (Number(r.dups) ? ' (+' + num(r.dups) + ' مكررة لنفس العميل مش متحسبة)' : '') + nw + '</div>';
+      });
+      html += '<div class="mut" style="margin-top:8px">المجموع الجديد النهارده: <b>' + num(cur ? cur.msgs : 0) + '</b></div>'
         + '<button class="btn ghost sm" style="margin-top:10px" data-act="more">' + (S.showMore ? 'إخفاء الملاحظات' : 'ملاحظات اليوم (اختياري)') + '</button>';
       if (S.showMore || v.win || v.problem || v.tomorrow) {
         html += '<label class="glbl">إيه اللي نجح النهارده؟</label><textarea id="gw-win" class="inp">' + esc(v.win || '') + '</textarea>'
@@ -526,9 +535,9 @@ export function mount(root, ctx) {
     S.busy = true;
     try {
       if (a === 'close') {
-        const msgs = val('gw-msgs').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).trim();
+        const reps = [...root.querySelectorAll('input[data-rep]')].map((i) => ({ id: i.dataset.rep, total: i.value.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).trim() }));
         setMsg('close', '', '');
-        await call('grow_close', { p_day: S.day, p: { msgs, win: val('gw-win'), problem: val('gw-problem'), tomorrow: val('gw-tomorrow') } });
+        await call('grow_close', { p_day: S.day, p: { reps, win: val('gw-win'), problem: val('gw-problem'), tomorrow: val('gw-tomorrow') } });
         setMsg('close', 'ok', 'اتقفل. أرقامك اتسجلت.');
         await load('home');
       } else if (a === 'ord') {
@@ -605,7 +614,7 @@ export function mountRep(root, ctx) {
   const setMsg = (k, kind, text) => { S.msg[k] = text ? { kind, text } : null; };
   const msgHtml = (k) => (S.msg[k] ? '<div class="' + (S.msg[k].kind === 'ok' ? 'ok' : 'err') + '">' + esc(S.msg[k].text) + '</div>' : '');
   async function load() {
-    try { S.d = await rpc('rep_daily', {}); S.err = null; } catch (e) { S.err = errText(e).replace('الصفحة دي لمحمد ومانا بس.', 'الصفحة دي للسيلز.'); }
+    try { S.d = await rpc('rep_daily', {}); try { S.rp = await rpc('rep_report', {}); } catch (e2) { S.rp = null; } S.err = null; } catch (e) { S.err = errText(e).replace('الصفحة دي لمحمد ومانا بس.', 'الصفحة دي للسيلز.'); }
     render();
   }
   function gateHtml(g) {
@@ -644,6 +653,9 @@ export function mountRep(root, ctx) {
     else {
       const qs = d.qs || [], tasks = d.tasks || [], open = tasks.filter((k) => k.status === 'open'), fin = tasks.filter((k) => k.status !== 'open');
       body = gateHtml(d.gate);
+      const rp = S.rp;
+      if (rp) body += '<div class="card" style="margin-top:14px"><h2>تقريرك</h2><div class="gsub">امبارح: ' + (rp.y_chats == null ? 'مفيش رقم شاتات' : num(rp.y_chats) + ' شات جديد') + ' · ' + num(rp.y_quotes) + ' كوتيشن · ' + num(rp.y_calls) + ' مكالمة</div>'
+        + '<div class="gsub" style="margin-top:6px">من أول الشهر: ' + num(rp.m_chats) + ' شات · ' + num(rp.m_quotes) + ' كوتيشن · ' + num(rp.m_calls) + ' مكالمة · ' + num(rp.m_deals) + ' تركيب</div></div>';
       body += '<h2 style="margin:18px 2px 6px">سؤال النهارده</h2>';
       body += qs.length ? qs.map(qHtml).join('') : '<div class="gsub">مفيش سؤال النهارده. المدرب بيجهز أسئلة جديدة من شغلك كل ليلة.</div>';
       body += '<h2 style="margin:18px 2px 6px">التاسكات المطلوبة منك</h2>';
