@@ -79,6 +79,7 @@ create table installations (
   status text not null default 'new' check (status in ('new', 'seen', 'distributed', 'installed', 'postponed', 'cancelled')),
   team_text text,
   location_ok_by uuid references app_users(id),   -- exception: detailed address accepted without a map link
+  missing_ok_by uuid references app_users(id), missing_ok_at timestamptz,
   location_ok_at timestamptz,
   collected_at timestamptz,                   -- set once, when everything owed is received
   created_at timestamptz not null default now(),
@@ -852,13 +853,17 @@ create or replace function inst_money(p_id bigint) returns jsonb language sql st
   from i, d, c
 $$;
 
-create or replace function inst_missing(i installations) returns text[] language sql immutable as $$
+create or replace function inst_missing_raw(i installations) returns text[] language sql immutable as $$
   select array_remove(array[
     case when coalesce(i.location_url, '') = '' and i.location_ok_at is null then 'location' end,
     case when coalesce(i.address, '') = '' then 'address' end,
     case when not i.quote_sent then 'quote' end,
     case when not i.extras_informed then 'extras' end
   ], null)
+$$;
+-- Management can accept a job as it is: whatever is missing stops counting, and stays visible as a note.
+create or replace function inst_missing(i installations) returns text[] language sql immutable as $$
+  select case when i.missing_ok_at is not null then '{}'::text[] else inst_missing_raw(i) end
 $$;
 
 -- ───────────── signing in ─────────────
@@ -879,7 +884,7 @@ begin
     'customer', i.customer_name, 'phone', i.customer_phone, 'address', i.address, 'location_url', i.location_url,
     'region', i.region, 'status', i.status, 'team', i.team_text, 'team_id', i.team_id, 'total', i.total_price, 'devices', i.devices_count,
     'sales', (select name from app_users where id = i.sales_id), 'sales_id', i.sales_id,
-    'missing', to_jsonb(inst_missing(i)), 'money', m, 'collected', i.collected_at is not null,
+    'missing', to_jsonb(inst_missing(i)), 'missing_ok', i.missing_ok_at is not null, 'missing_raw', to_jsonb(inst_missing_raw(i)), 'money', m, 'collected', i.collected_at is not null,
     'deposit_claim', case when coalesce(i.deposit_claim, 0) > (m->>'deposit')::numeric and i.status <> 'cancelled' then i.deposit_claim - (m->>'deposit')::numeric end,
     'warranty', case when w.id is null then null else jsonb_build_object('status', w.status, 'ends_on', w.ends_on, 'exception', w.owner_exception) end,
     'engineer', (select jsonb_build_object('id', e.id, 'name', e.name) from engineers e where e.id = i.engineer_id));
@@ -894,8 +899,8 @@ begin
     where (can(u, 'manage') or i.sales_id is not distinct from u.id)
       and (p_from is null or i.scheduled_date >= p_from) and (p_to is null or i.scheduled_date <= p_to)
       and case p_view
-        when 'open' then i.status not in ('cancelled') and i.collected_at is null
-        when 'missing' then cardinality(inst_missing(i)) > 0 and i.status not in ('cancelled')
+        when 'open' then i.status not in ('cancelled', 'installed') and i.collected_at is null
+        when 'missing' then cardinality(inst_missing(i)) > 0 and i.status not in ('cancelled', 'installed') and i.collected_at is null
         when 'to_collect' then i.status = 'installed' and i.collected_at is null
         when 'to_activate' then i.collected_at is not null and not exists (select 1 from warranties w where w.installation_id = i.id)
         else true end), '[]');
@@ -911,6 +916,7 @@ begin
     'details', i.details, 'transport', i.transport_amount, 'extras_informed', i.extras_informed, 'quote_sent', i.quote_sent,
     'finished_home', i.finished_home, 'quote_ref', i.quote_ref, 'sales_notes', i.sales_notes, 'created_at', i.created_at,
     'location_ok_by', (select name from app_users where id = i.location_ok_by),
+    'missing_ok_by', (select name from app_users where id = i.missing_ok_by),
     'events', (select coalesce(jsonb_agg(jsonb_build_object('kind', e.kind, 'data', e.data, 'by', a.name, 'at', e.at) order by e.at), '[]')
                from installation_events e left join app_users a on a.id = e.by_user where e.installation_id = i.id),
     'comments', (select coalesce(jsonb_agg(jsonb_build_object('body', c.body, 'by', a.name, 'at', c.at) order by c.at), '[]')
@@ -1027,6 +1033,18 @@ begin
   update installations set location_ok_by = u.id, location_ok_at = now() where id = p_id;
   perform log_event(p_id, 'location_ok');
   perform notify(mgmt_ids() || i.sales_id, 'location_ok', 'اعتماد العنوان بدون لوكيشن ' || i.code, u.name, 'installation', p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- «اعتمدها زي ما هي»: the job goes on without the missing pieces; the sales rep hears about it.
+create or replace function installation_missing_ok(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); i installations;
+begin
+  select * into i from installations where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  update installations set missing_ok_by = u.id, missing_ok_at = now() where id = p_id;
+  perform log_event(p_id, 'missing_ok', jsonb_build_object('was', to_jsonb(inst_missing_raw(i))));
+  perform notify(array_remove(array[i.sales_id], u.id), 'missing_ok', 'اتعتمدت زي ما هي ' || i.code, u.name, 'installation', p_id);
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -4582,7 +4600,7 @@ end $$;
 revoke execute on all functions in schema public from public, anon, authenticated;
 do $$ declare f text; begin
   foreach f in array array['app_me()', 'installations_list(date, date, text)', 'installation_get(bigint)', 'installation_save(bigint, jsonb)',
-    'installation_status(bigint, text, text, date, text)', 'installation_location_ok(bigint)', 'installation_comment(bigint, text)', 'installation_team_text(bigint)',
+    'installation_status(bigint, text, text, date, text)', 'installation_location_ok(bigint)', 'installation_missing_ok(bigint)', 'installation_comment(bigint, text)', 'installation_team_text(bigint)',
     'collection_record(bigint, text, numeric, bigint, text)', 'discount_request(bigint, numeric, text)', 'discount_decide(bigint, boolean)',
     'refund_record(bigint, numeric, bigint, text)', 'warranty_activate(bigint, text, boolean)', 'warranty_new_code(bigint)', 'warranty_suspend(bigint, boolean, text)',
     'tickets_list(text)', 'ticket_update(bigint, text, text)', 'engineers_list(text)', 'engineer_get(bigint)', 'engineer_save(bigint, jsonb)',

@@ -741,3 +741,6 @@ button.kv { color: inherit; text-align: start; }
 .bal.b3 { left: 62%; animation-delay: .7s; font-size: 38px; } .bal.b4 { left: 78%; animation-delay: .35s; } .bal.b5 { left: 90%; animation-delay: .9s; font-size: 32px; }
 @keyframes balup { 0% { transform: translateY(0) rotate(-6deg); opacity: 0; } 10% { opacity: 1; } 100% { transform: translateY(-115vh) rotate(8deg); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .bal { animation-duration: 6s; } .party-card { animation: none; } }
+
+.day-h.late { color: var(--red); }
+.day-div { margin: 26px 4px 2px; padding-top: 14px; border-top: 1px dashed var(--line); color: var(--text3); font-size: 12.5px; font-weight: 600; }
