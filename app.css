@@ -713,3 +713,10 @@ button.kv { color: inherit; text-align: start; }
 .how { display: flex; flex-direction: column; gap: 12px; }
 .how-s { display: flex; gap: 12px; align-items: flex-start; font-size: 14px; line-height: 1.75; }
 .how-n { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 600; background: rgba(140, 170, 255, .14); color: var(--ice); }
+
+/* the «turn on notifications» pill next to the bell */
+.pushbtn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 42px; padding: 0 14px; border-radius: 99px; font-size: 13.5px; font-weight: 600; color: #0B1129;
+  background: linear-gradient(135deg, #FFD88A, #F0B64A); border: 0; box-shadow: 0 6px 18px -8px rgba(240, 182, 74, .8); animation: pushpulse 2.4s ease-in-out infinite; }
+.pushbtn span { white-space: nowrap; }
+@keyframes pushpulse { 0%, 100% { box-shadow: 0 6px 18px -8px rgba(240, 182, 74, .8); } 50% { box-shadow: 0 6px 22px -4px rgba(240, 182, 74, 1); } }
+@media (prefers-reduced-motion: reduce) { .pushbtn { animation: none; } }
