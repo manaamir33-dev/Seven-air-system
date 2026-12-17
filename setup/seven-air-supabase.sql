@@ -4162,6 +4162,39 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+-- ───────────── the real customer on a job ─────────────
+-- Jobs are often opened in the receiving engineer's name; once the customer is known, the owner or Mohamed puts the real name and phone,
+-- and the warranty follows them.
+-- With p_engineer_from_job, the name and phone that were on the job are the receiving engineer's: he becomes (or is found as) a partner and the job is credited to him.
+create or replace function installation_customer_set(p_id bigint, p_name text, p_phone text, p_engineer_from_job boolean default false) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('activate'); i installations; ph text := norm_phone(p_phone); eph text; e engineers;
+begin
+  if coalesce(trim(p_name), '') = '' or length(ph) < 8 then raise exception 'name_phone_required'; end if;
+  select * into i from installations where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if i.status = 'cancelled' then raise exception 'bad_state'; end if;
+  if p_engineer_from_job then
+    eph := norm_phone(i.customer_phone);
+    if length(eph) < 8 or eph = ph then raise exception 'name_phone_required'; end if;
+    select * into e from engineers where phone = eph;
+    if not found then
+      insert into engineers (name, phone, created_by) values (trim(i.customer_name), eph, u.id) returning * into e;
+      insert into loyalty_cycles (engineer_id) values (e.id);
+      perform notify(mgmt_ids(), 'engineer_new', 'عضو جديد في Seven Partners', e.name || '، ' || e.phone, 'engineer', e.id);
+    end if;
+    if i.engineer_id is distinct from e.id then
+      if exists (select 1 from loyalty_entries where installation_id = p_id) then raise exception 'already_counted'; end if;
+      update installations set engineer_id = e.id where id = p_id;
+      perform log_event(p_id, 'engineer_linked', jsonb_build_object('engineer', e.id));
+    end if;
+  end if;
+  update installations set customer_name = trim(p_name), customer_phone = ph where id = p_id;
+  perform log_event(p_id, 'customer_set', jsonb_build_object('from', i.customer_name || ' — ' || i.customer_phone, 'to', trim(p_name) || ' — ' || ph, 'engineer', case when p_engineer_from_job then e.name end));
+  perform notify(array_remove(array[i.sales_id], u.id), 'customer_set', 'اتعدل اسم العميل ' || i.code, trim(p_name) || '، ' || u.name, 'installation', p_id);
+  if p_engineer_from_job then perform loyalty_count(p_id); end if;
+  return jsonb_build_object('ok', true, 'engineer', case when p_engineer_from_job then jsonb_build_object('id', e.id, 'name', e.name) end);
+end $$;
+
 
 -- ===== 29_stock.sql =====
 -- ───────────── stock groups ─────────────
@@ -4600,7 +4633,7 @@ end $$;
 revoke execute on all functions in schema public from public, anon, authenticated;
 do $$ declare f text; begin
   foreach f in array array['app_me()', 'installations_list(date, date, text)', 'installation_get(bigint)', 'installation_save(bigint, jsonb)',
-    'installation_status(bigint, text, text, date, text)', 'installation_location_ok(bigint)', 'installation_missing_ok(bigint)', 'installation_comment(bigint, text)', 'installation_team_text(bigint)',
+    'installation_status(bigint, text, text, date, text)', 'installation_location_ok(bigint)', 'installation_missing_ok(bigint)', 'installation_customer_set(bigint, text, text, boolean)', 'installation_comment(bigint, text)', 'installation_team_text(bigint)',
     'collection_record(bigint, text, numeric, bigint, text)', 'discount_request(bigint, numeric, text)', 'discount_decide(bigint, boolean)',
     'refund_record(bigint, numeric, bigint, text)', 'warranty_activate(bigint, text, boolean)', 'warranty_new_code(bigint)', 'warranty_suspend(bigint, boolean, text)',
     'tickets_list(text)', 'ticket_update(bigint, text, text)', 'engineers_list(text)', 'engineer_get(bigint)', 'engineer_save(bigint, jsonb)',
