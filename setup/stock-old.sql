@@ -13,8 +13,11 @@ create table if not exists stock_old (
 );
 alter table stock_old enable row level security;
 revoke all on public.stock_old from anon, authenticated;
-drop trigger if exists keep_stock_old on stock_old;
-create trigger keep_stock_old before delete on stock_old for each row execute function no_delete();
+do $$ begin
+  if not exists (select 1 from pg_trigger where tgname = 'keep_stock_old') then
+    create trigger keep_stock_old before delete on stock_old for each row execute function no_delete();
+  end if;
+end $$;
 
 -- the copy is taken once; running this file again does not overwrite it
 insert into stock_old (product_id, group_name, name, size, unit, qty, unit_cost)
