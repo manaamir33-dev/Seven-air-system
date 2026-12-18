@@ -843,3 +843,21 @@ button.kv { color: inherit; text-align: start; }
 .mc-bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #7FA6FF, #fff); }
 .mc-line { font-size: 14px; font-weight: 500; }
 .mc-more { color: var(--text3); font-size: 12.5px; margin-top: 6px; }
+/* where the customer stands: four big choices */
+.kgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.kbtn { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 8px; border-radius: 16px; background: rgba(255, 255, 255, .04); border: 1px solid var(--line2); color: inherit; text-align: center; }
+.kbtn b { font-size: 15px; font-weight: 600; } .kbtn small { font-size: 12px; color: var(--text3); }
+.kbtn.on { background: #fff; color: var(--navy); border-color: #fff; } .kbtn.on small { color: rgba(4, 26, 91, .65); }
+.stbtn { flex: none; height: 38px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--line2); background: rgba(255, 255, 255, .05); color: var(--text); font-size: 13.5px; margin-inline-end: 6px; }
+.crm-main { display: flex; align-items: baseline; gap: 10px; margin: 2px 2px 10px; }
+.crm-main b { font-size: 28px; font-weight: 600; } .crm-main b small { font-size: 15px; color: var(--text2); font-weight: 400; }
+.crm-main span { color: var(--text2); font-size: 13px; }
+.stgrid.c4 { grid-template-columns: repeat(4, 1fr); }
+/* quotes page filters */
+.qchips { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px 8px; padding: 0 16px 2px; scrollbar-width: none; }
+.qchips::-webkit-scrollbar { display: none; }
+.qchips .chip { flex: none; white-space: nowrap; }
+.chip.bad:not(.on) { color: #FF9AA2; border-color: rgba(240, 96, 107, .35); }
+.qsum { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; color: var(--text2); font-size: 13.5px; margin: 4px 4px 14px; }
+.qsum b { font-size: 18px; color: var(--text); } .qsum span { color: var(--text3); } .qsum em { font-style: normal; } .qsum em.bad { color: #FF9AA2; }
+.qmeta { margin: 3px 0; font-size: 14px; color: var(--text2); }

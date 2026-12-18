@@ -557,12 +557,20 @@ function report() {
     items:[...q.items.map(l => ({ name:l.name, detail:l.detail || '', qty:l.qty, price:l.price, blower:!!l.blower })),
       ...(q.discount ? [{ name:'خصم', price:-q.discount }] : []), ...(q.transport ? [{ name:'انتقالات', price:q.transport }] : [])] }, location.origin);
 }
+/* ---------- الرسالة اللي بتروح مع العرض: فورمال وقصيرة ---------- */
+const TITLE = /^(أ\/|أ\.|أ |م\/|م\.|م |د\/|د\.|د |أستاذ|استاذ|الأستاذ|الاستاذ|مهندس|المهندس|دكتور|الدكتور|مدام|Eng|Mr|Mrs|Ms|Dr)/i;
+function message() {
+  const q = quote(), n = (q.client || '').trim(), who = !n ? 'بحضرتك' : TITLE.test(n) ? n : 'أ/ ' + n;
+  return ['أهلاً ' + who + '،', 'مرفق عرض سعر سيفن إير الخاص بحضرتك، بإجمالي ' + fmt(Math.max(0, q.net)) + ' جنيه.',
+    'العرض ساري لمدة ' + VALID_DAYS + ' يومًا، وتحت أمر حضرتك في أي استفسار.', 'سيفن إير'].join('\n');
+}
 async function send() {
   const t = totals(); if (t.discount > t.sub) { $('discount').focus(); return; }
   if (!ready) { $('go').textContent = 'بيتجهز'; await new Promise(r => setTimeout(r, 300)); await building; bar(); if (!ready) return; }
   const f = ready; report();
   if (!canShare(f)) return download(f);
-  try { await navigator.share({ files:[f] }); $('after').textContent = 'العرض جاهز. لعميل تاني، دوس «عرض جديد» فوق.'; }
+  const text = message(); try { navigator.clipboard?.writeText(text).catch(() => {}); } catch (e) {}
+  try { await navigator.share({ files:[f], text }); $('after').textContent = 'العرض اتبعت. لو الرسالة ما نزلتش مع الملف، اعمل لصق في الشات، هي متنسخة.'; }
   catch (e) { if (e && e.name === 'AbortError') return; if (e && e.name === 'NotAllowedError') { $('after').textContent = 'الملف جاهز، دوس «إرسال العرض» مرة كمان.'; return; } download(f); }
 }
 $('go').onclick = () => S.step < 3 ? goTo(S.step + 1) : send();

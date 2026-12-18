@@ -82,6 +82,7 @@ create table installations (
   missing_ok_by uuid references app_users(id), missing_ok_at timestamptz,
   location_ok_at timestamptz,
   collected_at timestamptz,                   -- set once, when everything owed is received
+  off_system boolean not null default false,  -- a warranty for a job done outside the system (old or outside customer): no money, no counts
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -886,11 +887,11 @@ begin
     'customer', i.customer_name, 'phone', i.customer_phone, 'address', i.address, 'location_url', i.location_url,
     'region', i.region, 'status', i.status, 'team', i.team_text, 'team_id', i.team_id, 'total', i.total_price, 'devices', i.devices_count,
     'sales', (select name from app_users where id = i.sales_id), 'sales_id', i.sales_id,
-    'missing', to_jsonb(inst_missing(i)), 'missing_ok', i.missing_ok_at is not null, 'missing_raw', to_jsonb(inst_missing_raw(i)), 'money', m, 'collected', i.collected_at is not null,
+    'missing', to_jsonb(inst_missing(i)), 'missing_ok', i.missing_ok_at is not null, 'off_system', i.off_system, 'missing_raw', to_jsonb(inst_missing_raw(i)), 'money', m, 'collected', i.collected_at is not null,
     'deposit_claim', case when coalesce(i.deposit_claim, 0) > (m->>'deposit')::numeric and i.status <> 'cancelled' then i.deposit_claim - (m->>'deposit')::numeric end,
     'warranty', case when w.id is null then null else jsonb_build_object('status', w.status, 'ends_on', w.ends_on, 'exception', w.owner_exception, 'msg_sent', w.msg_sent_at is not null) end,
     -- management sees whether the invoice went out; jobs collected before invoices existed (17 Dec 2026) are left alone
-    'invoice', case when can(u, 'manage') and i.collected_at is not null then
+    'invoice', case when can(u, 'manage') and i.collected_at is not null and not i.off_system then
       coalesce((select jsonb_build_object('number', v.number, 'sent', v.sent_at is not null) from invoices v where v.installation_id = i.id),
         case when i.collected_at >= timestamptz '2026-12-17 00:00:00+02' then jsonb_build_object('number', null, 'sent', false) end) end,
     'engineer', (select jsonb_build_object('id', e.id, 'name', e.name) from engineers e where e.id = i.engineer_id));
@@ -1104,7 +1105,7 @@ end $$;
 create or replace function installation_day_text(p_day date) returns text language plpgsql stable security definer set search_path = public as $$
 declare u app_users := must('manage'); r installations; n int := 0; out text := '';
 begin
-  for r in select r2.* from installations r2 where scheduled_date = p_day and status not in ('cancelled', 'postponed')
+  for r in select r2.* from installations r2 where scheduled_date = p_day and status not in ('cancelled', 'postponed') and not r2.off_system
       order by (select case when h < 12 and r2.time_text ~ '(العصر|المغرب|بالليل|بليل)' then h + 12 else h end
                 from (select substring(translate(coalesce(r2.time_text, ''), '٠١٢٣٤٥٦٧٨٩', '0123456789') from '\d+')::int h) z) nulls last, r2.id loop
     n := n + 1;
@@ -1263,6 +1264,33 @@ begin
   perform log_event(p_id, 'warranty_code_reissued');
   return jsonb_build_object('ok', true, 'code', c, 'token', w.token, 'phone', w.phone, 'starts_on', w.starts_on, 'ends_on', w.ends_on,
     'years', extract(year from age(w.ends_on, w.starts_on))::int, 'customer', i.customer_name, 'installation', i.code);
+end $$;
+
+-- Mohamed or Mana: a warranty certificate for a job that never went through the system (an old customer, or money
+-- collected outside). It makes a closed job marked off_system — no money, no sales or finance counts — and its warranty.
+create or replace function warranty_create(p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('activate'); d date := nullif(p->>'date', '')::date; ph text := norm_phone(p->>'phone');
+  nm text := nullif(trim(coalesce(p->>'customer', '')), ''); addr text := nullif(trim(coalesce(p->>'address', '')), '');
+  det text := nullif(trim(coalesce(p->>'details', '')), ''); n int := greatest(coalesce(nullif(p->>'devices', '')::int, 1), 1);
+  i installations; w warranties; c text; tk text; years int;
+begin
+  if nm is null then raise exception 'name_required'; end if;
+  if length(ph) < 8 then raise exception 'phone_required'; end if;
+  if det is null then raise exception 'details_required'; end if;
+  if d is null or d > cairo_today() or d < cairo_today() - interval '10 years' then raise exception 'bad_install_day'; end if;
+  insert into installations (scheduled_date, sales_id, customer_name, customer_phone, address, details, devices_count, total_price, status,
+      collected_at, missing_ok_by, missing_ok_at, off_system, sales_notes)
+    values (d, u.id, nm, ph, addr, det, n, 0, 'installed', now(), u.id, now(), true, nullif(trim(coalesce(p->>'note', '')), ''))
+    returning * into i;
+  c := new_code(); tk := new_token();
+  years := coalesce((select (value->>'years')::int from settings where key = 'warranty'), 3);
+  insert into warranties (installation_id, phone, code_hash, token, starts_on, ends_on, owner_exception, activated_by)
+    values (i.id, ph, hash_code(tk, c), tk, d, (d + make_interval(years => years))::date, false, u.id)
+    returning * into w;
+  perform log_event(i.id, 'off_system_created');
+  perform log_event(i.id, 'warranty_activated', jsonb_build_object('off_system', true));
+  perform notify(array_remove(mgmt_ids(), u.id), 'warranty', 'ضمان من بره السيستم ' || i.code, nm || ' — عمله ' || u.name, 'installation', i.id);
+  return jsonb_build_object('ok', true, 'id', i.id, 'code', c, 'token', tk, 'phone', ph, 'starts_on', w.starts_on, 'ends_on', w.ends_on, 'years', years, 'customer', nm, 'installation', i.code);
 end $$;
 
 create or replace function warranty_suspend(p_id bigint, p_suspend boolean, p_reason text default null) returns jsonb language plpgsql security definer set search_path = public as $$
@@ -1585,7 +1613,7 @@ declare u app_users := me(); f date := coalesce(p_from, date_trunc('month', cair
   sales jsonb; cash jsonb; mine boolean := not can(u, 'manage');
 begin
   select jsonb_build_object('amount', coalesce(sum((inst_money(i.id)->>'paid')::numeric), 0), 'count', count(*))
-    into sales from installations i where i.collected_at is not null and (i.collected_at at time zone 'Africa/Cairo')::date between f and t and (not mine or i.sales_id is not distinct from u.id);
+    into sales from installations i where i.collected_at is not null and not i.off_system and (i.collected_at at time zone 'Africa/Cairo')::date between f and t and (not mine or i.sales_id is not distinct from u.id);
   if can(u, 'see_money') then
     select jsonb_build_object(
       'operating', coalesce(sum(b.bal) filter (where b.kind = 'operating'), 0),
@@ -1597,7 +1625,7 @@ begin
   end if;
   return jsonb_build_object('from', f, 'to', t, 'sales', sales, 'cash', cash,
     'installations', (select jsonb_build_object(
-        'today', count(*) filter (where scheduled_date = cairo_today() and status not in ('cancelled')),
+        'today', count(*) filter (where scheduled_date = cairo_today() and status not in ('cancelled') and not off_system),
         'missing', count(*) filter (where cardinality(inst_missing(i)) > 0 and status not in ('cancelled', 'installed') and collected_at is null),
         'to_collect', count(*) filter (where status = 'installed' and collected_at is null),
         'to_activate', count(*) filter (where collected_at is not null and not exists (select 1 from warranties w where w.installation_id = i.id)))
@@ -2692,7 +2720,7 @@ begin
   select jsonb_build_object('sales', coalesce(sum(paid), 0), 'count', count(*), 'cost', coalesce(sum(cost), 0), 'transport', coalesce(sum(tr), 0),
       'profit', coalesce(sum(paid - coalesce(cost, 0) - tr), 0), 'no_cost', count(*) filter (where cost is null))
     into r from (select (inst_money(i.id)->>'paid')::numeric paid, i.cost_snapshot cost, job_transport_cost(i) tr
-      from installations i where i.collected_at is not null and (i.collected_at at time zone 'Africa/Cairo')::date between f and t) x;
+      from installations i where i.collected_at is not null and not i.off_system and (i.collected_at at time zone 'Africa/Cairo')::date between f and t) x;
   select coalesce(sum(acc_balance(id)), 0) into cash from cash_accounts where active and kind = 'operating';
   select coalesce(sum(supplier_debt(id)), 0) into debt from suppliers;
   select coalesce(sum(amount), 0) into other from other_income where received_on between f and t;
@@ -3281,6 +3309,31 @@ begin
   return jsonb_build_object('id', q.id, 'code', q.code, 'again', false);
 end $$;
 
+-- The quotes page: whose quotes, which tool, with or without a phone number, and which days.
+-- p: { q, sales, kind ('simple'|'3d'), phone ('yes'|'no'), from, to }. Counts follow the person, the days and the search.
+create or replace function quotes_page(p jsonb) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('sell'); allp boolean := can(u, 'manage'); s text := lower(coalesce(trim(p->>'q'), ''));
+  f date := coalesce(nullif(p->>'from', '')::date, cairo_today() - 6); t date := coalesce(nullif(p->>'to', '')::date, cairo_today());
+  who uuid := case when allp then nullif(p->>'sales', '')::uuid else u.id end; k text := nullif(p->>'kind', ''); ph text := nullif(p->>'phone', '');
+begin
+  return (with base as (
+      select q.* from quotes q where (who is null or q.sales_id = who)
+        and (q.created_at at time zone 'Africa/Cairo')::date between f and t
+        and (s = '' or lower(coalesce(q.customer_name, '') || coalesce(q.customer_phone, '') || q.code) like '%' || s || '%')),
+    shown as (select * from base b where (k is null or b.kind = k) and (ph is null or (ph = 'yes') = (b.customer_id is not null)) order by b.created_at desc limit 300)
+    select jsonb_build_object('from', f, 'to', t, 'all', allp,
+      'people', case when allp then (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name) order by a.role <> 'sales', a.name), '[]')
+          from app_users a where a.active and (a.role = 'sales' or exists (select 1 from quotes q where q.sales_id = a.id))) end,
+      'counts', (select jsonb_build_object('all', count(*), 'with_phone', count(*) filter (where customer_id is not null), 'no_phone', count(*) filter (where customer_id is null),
+          'simple', count(*) filter (where kind = 'simple'), 'd3', count(*) filter (where kind = '3d'), 'jobs', count(*) filter (where installation_id is not null),
+          'called', count(*) filter (where customer_id is not null and called_at is not null)) from base),
+      'items', (select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'code', x.code, 'kind', x.kind, 'customer', x.customer_name, 'phone', x.customer_phone, 'total', x.total,
+          'items', x.items, 'sales', b.name, 'at', x.created_at, 'day', (x.created_at at time zone 'Africa/Cairo')::date,
+          'installation_id', x.installation_id, 'installation', i.code, 'installation_status', i.status,
+          'has_phone', x.customer_id is not null, 'called', x.called_at is not null, 'customer_id', x.customer_id, 'customer_status', c.status) order by x.created_at desc), '[]')
+        from shown x join app_users b on b.id = x.sales_id left join installations i on i.id = x.installation_id left join customers c on c.id = x.customer_id)));
+end $$;
+
 create or replace function quotes_list(p_q text default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare u app_users := must('sell'); s text := lower(coalesce(trim(p_q), ''));
 begin
@@ -3413,7 +3466,14 @@ end $$;
 create or replace function crm_on_quote() returns trigger language plpgsql security definer set search_path = public as $$
 declare c customers;
 begin
-  if coalesce(new.customer_phone, '') !~ '^\d{7,}$' then return new; end if;
+  if coalesce(new.customer_phone, '') !~ '^\d{7,}$' then
+    -- a quote with no phone can never be followed up: Mana and Mohamed hear about it straight away
+    if exists (select 1 from app_users where id = new.sales_id and role = 'sales') then
+      perform notify(key_ids(array['owner', 'mohamed']), 'quote_no_phone', 'كوتيشن من غير رقم — ' || (select name from app_users where id = new.sales_id),
+        coalesce(nullif(trim(new.customer_name), ''), 'من غير اسم') || ' — ' || to_char(coalesce(new.total, 0), 'FM999,999,990') || ' ج.م', 'quotes', null);
+    end if;
+    return new;
+  end if;
   insert into customers (sales_id, name, phone) values (new.sales_id, new.customer_name, new.customer_phone)
   on conflict (sales_id, phone) do update set name = coalesce(excluded.name, customers.name),
     status = case when customers.status in ('agreed', 'not_interested', 'no_answer', 'out_of_area', 'cancelled') then 'new' else customers.status end,
@@ -3594,6 +3654,33 @@ begin
   return jsonb_build_object('id', cid, 'status', v_status, 'next_at', nx, 'no_answer', na, 'wa_hint', oc <> 'answered' and na >= 2 and nx is not null);
 end $$;
 
+-- ───────────── where the customer stands, set by the salesperson without a call ─────────────
+-- later: waiting for a reply (sent to the engineer…) → call the next working day; asked: a day and time; out_of_area and
+-- refused close the card. The quote stops waiting for a first call; the calls and quotes stay on record.
+create or replace function crm_set_status(p_id bigint, p_kind text, p_at timestamptz default null, p_note text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sell'); c customers; r jsonb := crm_rules(); nx timestamptz; why text := nullif(trim(coalesce(p_note, '')), '');
+begin
+  select * into c from customers where id = p_id for update;
+  if c.id is null or not (c.sales_id = u.id or can(u, 'sales_manager')) then raise exception 'not_found'; end if;
+  if p_kind = 'later' then
+    nx := crm_open_at(((cairo_today() + 1)::timestamp) at time zone 'Africa/Cairo', c.sales_id);
+    update customers set status = 'thinking', next_at = nx, next_kind = 'asked', next_reminded = false, next_flagged = false, no_answer = 0,
+      close_note = coalesce(why, 'مستني رد العميل') where id = c.id;
+  elsif p_kind = 'asked' then
+    if p_at is null or p_at < now() or p_at > now() + make_interval(days => (r->>'asked_max_days')::int) then raise exception 'bad_time'; end if;
+    nx := crm_open_at(p_at, c.sales_id);
+    update customers set status = 'thinking', next_at = nx, next_kind = 'asked', next_reminded = false, next_flagged = false, no_answer = 0,
+      close_note = coalesce(why, 'العميل حدد معاد') where id = c.id;
+  elsif p_kind in ('out_of_area', 'refused') then
+    update customers set status = case p_kind when 'out_of_area' then 'out_of_area' else 'not_interested' end, next_at = null, next_kind = null,
+      next_reminded = false, next_flagged = false, no_answer = 0, thinking = 0,
+      close_note = coalesce(why, case p_kind when 'out_of_area' then 'خارج النطاق' else 'رفض' end) where id = c.id;
+  else raise exception 'bad_state'; end if;
+  update quotes set call_due = null where customer_id = c.id and called_at is null and call_due is not null;
+  perform crm_block_check(c.sales_id);
+  return jsonb_build_object('ok', true, 'next_at', nx);
+end $$;
+
 -- ───────────── Mohamed takes a customer off the call list ─────────────
 -- The calls and quotes stay on record (they still count in the report); only the coming calls are dropped, and
 -- uncalled quotes no longer count against the salesperson.
@@ -3674,7 +3761,10 @@ create or replace function crm_person_stats(p_user uuid, f date, t date) returns
   select jsonb_build_object(
     'quotes', (select count(*) from quotes q where q.sales_id = p_user and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
     'no_phone', (select count(*) from quotes q where q.sales_id = p_user and q.customer_id is null and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
-    'called', (select count(*) from quotes q where q.sales_id = p_user and q.call_due is not null and q.called_at is not null and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
+    'with_phone', (select count(*) from quotes q where q.sales_id = p_user and q.customer_id is not null and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
+    'called', (select count(*) from quotes q where q.sales_id = p_user and q.customer_id is not null and q.called_at is not null and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
+    'standing', (select coalesce(jsonb_object_agg(st, n), '{}') from (select c.status st, count(*) n from customers c where c.sales_id = p_user
+        and exists (select 1 from quotes q where q.customer_id = c.id and (q.created_at at time zone 'Africa/Cairo')::date between f and t) group by c.status) x),
     'not_called', (select count(*) from quotes q where q.sales_id = p_user and q.call_due is not null and q.called_at is null and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
     'late_first', (select count(*) from crm_misses m where m.sales_id = p_user and m.kind = 'first_call' and not m.void and (m.at at time zone 'Africa/Cairo')::date between f and t),
     'missed_followups', (select count(*) from crm_misses m where m.sales_id = p_user and m.kind = 'followup' and not m.void and (m.at at time zone 'Africa/Cairo')::date between f and t),
@@ -4015,8 +4105,8 @@ declare fin jsonb := finance_with_opening(f, t, null); r jsonb; q jsonb; c jsonb
 begin
   select jsonb_build_object('booked', count(*) filter (where status <> 'cancelled'), 'cancelled', count(*) filter (where status = 'cancelled'),
       'outside', count(*) filter (where region = 'outside' and status <> 'cancelled'))
-    into r from installations where (created_at at time zone 'Africa/Cairo')::date between f and t;
-  r := r || (select jsonb_build_object('devices', coalesce(sum(devices_count), 0)) from installations where collected_at is not null and (collected_at at time zone 'Africa/Cairo')::date between f and t);
+    into r from installations where (created_at at time zone 'Africa/Cairo')::date between f and t and not off_system;
+  r := r || (select jsonb_build_object('devices', coalesce(sum(devices_count), 0)) from installations where collected_at is not null and not off_system and (collected_at at time zone 'Africa/Cairo')::date between f and t);
   select jsonb_build_object('quotes', count(*), 'quotes_value', coalesce(sum(total), 0), 'converted', count(*) filter (where installation_id is not null),
       'due', count(*) filter (where call_due is not null), 'on_time', count(*) filter (where call_due is not null and called_at is not null and called_at <= call_due))
     into q from quotes where (created_at at time zone 'Africa/Cairo')::date between f and t;
@@ -5207,7 +5297,7 @@ do $$ declare f text; begin
   foreach f in array array['app_me()', 'installations_list(date, date, text)', 'installation_get(bigint)', 'installation_save(bigint, jsonb)',
     'installation_status(bigint, text, text, date, text)', 'installation_location_ok(bigint)', 'installation_missing_ok(bigint)', 'installation_customer_set(bigint, text, text, boolean)', 'installation_comment(bigint, text)', 'installation_team_text(bigint)',
     'collection_record(bigint, text, numeric, bigint, text)', 'discount_request(bigint, numeric, text)', 'discount_decide(bigint, boolean)',
-    'refund_record(bigint, numeric, bigint, text)', 'warranty_activate(bigint, text, boolean)', 'warranty_new_code(bigint)', 'warranty_suspend(bigint, boolean, text)',
+    'refund_record(bigint, numeric, bigint, text)', 'warranty_activate(bigint, text, boolean)', 'warranty_new_code(bigint)', 'warranty_create(jsonb)', 'warranty_suspend(bigint, boolean, text)',
     'tickets_list(text)', 'ticket_update(bigint, text, text)', 'engineers_list(text)', 'engineer_get(bigint)', 'engineer_save(bigint, jsonb)',
     'engineer_new_pin(bigint)', 'installation_link_engineer(bigint, bigint)', 'payout_request_admin(bigint, text)', 'payout_confirm(bigint, text)',
     'payout_pay(bigint, bigint)', 'payout_reject(bigint, text)', 'payouts_list(text)', 'accounts_list()', 'my_accounts()', 'dashboard(date, date)',
@@ -5230,13 +5320,13 @@ do $$ declare f text; begin
     'sales_me(date)', 'sales_team(date)', 'sales_person(uuid, date)', 'sales_profile_set(uuid, numeric, date, numeric)', 'sales_adjust(uuid, date, text, numeric, text)',
     'sales_pay(uuid, date, numeric, bigint)', 'late_meeting(bigint, text)', 'late_waive(bigint, text)', 'income_add(bigint, numeric, text, text, text, date)', 'sales_opening_set(uuid, date, numeric, integer, numeric)', 'company_opening_set(date, numeric, integer, numeric, numeric, text)', 'debt_pay(bigint, numeric, bigint, text, numeric, text)',
     'tech_week(date)', 'tech_save(bigint, jsonb)', 'tech_day_set(bigint, date, text, numeric, numeric, text)', 'tech_money_add(bigint, text, date, numeric, bigint)',
-    'reminders_run()', 'collections_recent(date, date)', 'quote_log(jsonb)', 'quotes_list(text)', 'crm_home(uuid)', 'crm_customers(text, text, uuid)', 'crm_customer(bigint)', 'crm_call_log(jsonb)', 'crm_report(date, date)',
+    'reminders_run()', 'collections_recent(date, date)', 'quote_log(jsonb)', 'quotes_list(text)', 'quotes_page(jsonb)', 'crm_home(uuid)', 'crm_customers(text, text, uuid)', 'crm_customer(bigint)', 'crm_call_log(jsonb)', 'crm_report(date, date)',
     'crm_calls(uuid, date, date)', 'crm_quote_gate()', 'quote_exception_request(text)', 'quote_exception_decide(bigint, boolean)', 'crm_set_priority(bigint, text)',
     'push_subscribe(text, text, text, text)', 'push_unsubscribe(text)', 'notify_send(jsonb, text, text)', 'announcements_list()', 'remove_request(text, bigint, text)', 'remove_decide(bigint, boolean)',
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'crm_set_status(bigint, text, timestamptz, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop
