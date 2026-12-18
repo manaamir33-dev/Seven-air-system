@@ -4713,6 +4713,291 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+-- ───────────── «مخزون قديم»: a frozen copy of the stock before the new count (2026-12-18), for comparison only ─────────────
+create table if not exists stock_old (
+  product_id bigint primary key references products(id),
+  group_name text,
+  name text not null,
+  size text,
+  unit text not null,
+  qty numeric(12, 3) not null,
+  unit_cost numeric(14, 4) not null default 0,
+  taken_at timestamptz not null default now()
+);
+alter table stock_old enable row level security;
+revoke all on public.stock_old from anon, authenticated;
+do $$ begin
+  if not exists (select 1 from pg_trigger where tgname = 'keep_stock_old') then
+    create trigger keep_stock_old before delete on stock_old for each row execute function no_delete();
+  end if;
+end $$;
+insert into stock_old (product_id, group_name, name, size, unit, qty, unit_cost)
+select p.id, g.name, p.name, p.size, p.unit, stock_qty(p.id), p.avg_cost
+from products p left join product_groups g on g.id = p.group_id
+where not exists (select 1 from stock_old);
+create or replace function stock_old_list() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('stock');
+begin
+  return jsonb_build_object('taken_at', (select max(taken_at) from stock_old),
+    'items', (select coalesce(jsonb_agg(jsonb_build_object('product_id', o.product_id, 'group', o.group_name, 'name', o.name, 'size', o.size, 'unit', o.unit,
+        'old_qty', o.qty, 'now_qty', stock_qty(o.product_id), 'unit_cost', o.unit_cost) order by o.group_name nulls last, o.name, o.size), '[]')
+      from stock_old o));
+end $$;
+-- ───────────── Youssef's nightly review of the day's installations, and the day close ─────────────
+-- Each fan on a job is one unit: its size, the core hole it sits on, or back to back. The rules (inches):
+--   back to back: no duct, no reducer.  duct = the hole size.  reducer = from the fan down to the hole, only when the fan is bigger.
+--   (a 5" fan on a 4" hole takes a 5→4 reducer and a 4" duct; a 4" or 5" fan on its own size takes none.)
+-- The stock left when the job was marked installed; Youssef corrects what was taken (the stock is put back and taken again),
+-- and «قفل اليوم» says the day is done. At 21:00 Cairo, any day still open is told to management. Quantities only, never prices.
+create table install_review (
+  installation_id bigint primary key references installations(id),
+  units jsonb not null default '[]',              -- [{"fan": 6, "hole": 5, "b2b": false}, …] one per fan
+  warranty text check (warranty in ('both', 'device', 'install')),   -- device + installation / device only / installation only
+  pre_installed boolean not null default false,   -- the flat already had its ducting («مؤسس من قبل»)
+  flags jsonb not null default '[]',
+  reviewed_by uuid references app_users(id), reviewed_at timestamptz,
+  updated_by uuid references app_users(id), updated_at timestamptz not null default now()
+);
+create table stock_day_close (
+  day date primary key,
+  closed_by uuid not null references app_users(id),
+  closed_at timestamptz not null default now(),
+  installs int not null default 0,
+  flagged int not null default 0,
+  notes jsonb not null default '[]'
+);
+do $$ declare t text; begin
+  foreach t in array array['install_review', 'stock_day_close'] loop
+    execute format('alter table %I enable row level security', t);
+    execute format('revoke all on public.%I from anon, authenticated', t);
+    execute format('create trigger audit_%s after insert or update or delete on %I for each row execute function audit_trigger()', t, t);
+    execute format('create trigger keep_%s before delete on %I for each row execute function no_delete()', t, t);
+  end loop;
+end $$;
+-- days before the review started are never asked for
+insert into settings (key, value) values ('review_start', to_jsonb(cairo_today()::text)) on conflict (key) do nothing;
+
+create or replace function ar_nums(t text) returns int[] language sql immutable as $$
+  select coalesce(array(select m[1]::int from regexp_matches(translate(coalesce(t, ''), '٠١٢٣٤٥٦٧٨٩', '0123456789'), '(\d+)', 'g') m), '{}'::int[])
+$$;
+create or replace function review_units_ok(p jsonb) returns boolean language sql immutable as $$
+  select jsonb_typeof(p) = 'array' and jsonb_array_length(p) > 0 and not exists (select 1 from jsonb_array_elements(p) u
+    where not coalesce((u->>'b2b')::boolean, false) and (nullif(u->>'fan', '') is null or nullif(u->>'hole', '') is null))
+$$;
+-- what should have left the stock for these units, as lines to read
+create or replace function review_expected(p jsonb) returns jsonb language plpgsql immutable as $$
+declare u jsonb; fan int; hole int; ducts int[] := '{}'; reds text[] := '{}'; b2b int := 0; out text[] := '{}'; d int; r text; n int;
+begin
+  if p is null or jsonb_typeof(p) <> 'array' then return '[]'; end if;
+  for u in select * from jsonb_array_elements(p) loop
+    if coalesce((u->>'b2b')::boolean, false) then b2b := b2b + 1; continue; end if;
+    fan := nullif(u->>'fan', '')::int; hole := nullif(u->>'hole', '')::int;
+    if fan is null or hole is null then continue; end if;
+    ducts := ducts || hole;
+    if fan > hole then reds := reds || (fan || '-' || hole); end if;
+  end loop;
+  for d in select distinct x from unnest(ducts) x order by 1 loop out := out || ('علب صاج ' || d || ' بوصة'); end loop;
+  for r, n in select x, count(*) from unnest(reds) x group by x order by x loop
+    out := out || ('مسلوب من ' || split_part(r, '-', 1) || ' إلى ' || split_part(r, '-', 2) || case when n > 1 then ' × ' || n else '' end);
+  end loop;
+  if b2b > 0 then out := out || (case when b2b = 1 then 'باك تو باك: من غير صاج ولا مسلوب' else b2b || ' باك تو باك: من غير صاج ولا مسلوب' end); end if;
+  return to_jsonb(out);
+end $$;
+
+-- what looks wrong on a job: short lines shown in red to Youssef and sent to management with the close
+create or replace function review_flags(p_id bigint) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare r install_review; u jsonb; it record; nm int[]; fan int; hole int; f text[] := '{}'; q int;
+  need_d int[] := '{}'; need_r text[] := '{}'; need_f int[] := '{}'; got_d int[] := '{}'; got_r text[] := '{}'; got_f int[] := '{}'; all_b2b boolean := true;
+  k text; a int; b int; s int;
+begin
+  select * into r from install_review where installation_id = p_id;
+  if r.installation_id is null or not review_units_ok(r.units) then return to_jsonb(array['حجم المروحة وفتحة الكور لسه ماتسجلوش']); end if;
+  for u in select * from jsonb_array_elements(r.units) loop
+    fan := nullif(u->>'fan', '')::int; hole := nullif(u->>'hole', '')::int;
+    if fan is not null then need_f := need_f || fan; end if;
+    if coalesce((u->>'b2b')::boolean, false) then continue; end if;
+    all_b2b := false;
+    if hole > fan then f := f || ('فتحة الكور ' || hole || ' أكبر من المروحة ' || fan || ' — راجعها'); end if;
+    need_d := need_d || hole;
+    if fan > hole then need_r := need_r || (fan || '-' || hole); end if;
+  end loop;
+  for it in select p.name, p.size, p.kind, p.from_quote, x.qty from installation_items x join products p on p.id = x.product_id where x.installation_id = p_id loop
+    q := greatest(1, round(it.qty)::int);
+    if it.name like 'مسلوب من%' then
+      nm := ar_nums(it.name); if cardinality(nm) >= 2 then got_r := got_r || array_fill((nm[1] || '-' || nm[2])::text, array[q]); end if;
+    elsif it.name like 'علب صاج%' then
+      nm := ar_nums(it.size); if cardinality(nm) > 0 then got_d := got_d || nm[1]; end if;
+    elsif it.kind = 'device' and it.size is not null then
+      nm := ar_nums(it.size); if cardinality(nm) > 0 then got_f := got_f || array_fill(nm[1], array[q]); end if;
+    elsif it.from_quote and it.kind = 'extra' and it.name = 'مسلوب' then f := f || 'فيه «مسلوب» من غير مقاس — اختار المسلوب بمقاسه'::text;
+    elsif it.from_quote and it.kind = 'extra' and it.name = 'صاج' then f := f || 'الصاج متسجل بالمتر من الكوتيشن — اختار علب الصاج بمقاسها'::text;
+    elsif it.from_quote and it.kind = 'extra' and it.name = 'كوع' then f := f || 'فيه «كوع» من غير مقاس — اختار الكوع بمقاسه'::text;
+    end if;
+  end loop;
+  -- ducts
+  for a in select distinct x from unnest(need_d) x order by 1 loop
+    if not (a = any(got_d)) then f := f || ('مفيش علب صاج ' || a || ' بوصة'); end if;
+  end loop;
+  for a in select distinct x from unnest(got_d) x order by 1 loop
+    if not (a = any(need_d)) then f := f || case when all_b2b then 'باك تو باك ومعاه صاج' else 'علب صاج ' || a || ' بوصة مش مطلوبة هنا' end; end if;
+  end loop;
+  -- reducers
+  for k in select distinct x from unnest(need_r || got_r) x order by 1 loop
+    a := (select count(*) from unnest(need_r) x where x = k); b := (select count(*) from unnest(got_r) x where x = k);
+    if b < a then f := f || ('مسلوب من ' || split_part(k, '-', 1) || ' إلى ' || split_part(k, '-', 2) || ' ناقص' || case when a - b > 1 then ' (' || (a - b) || ')' else '' end);
+    elsif b > a then f := f || case when all_b2b then 'باك تو باك ومعاه مسلوب' else 'مسلوب من ' || split_part(k, '-', 1) || ' إلى ' || split_part(k, '-', 2) || ' زيادة' end;
+    end if;
+  end loop;
+  -- fans
+  if cardinality(got_f) = 0 then f := f || 'مفيش مروحة في اللي اتصرف'::text;
+  else
+    for s in select distinct x from unnest(need_f || got_f) x order by 1 loop
+      a := (select count(*) from unnest(need_f) x where x = s); b := (select count(*) from unnest(got_f) x where x = s);
+      if b < a then f := f || ('مروحة ' || s || ' بوصة متسجلة ومش في اللي اتصرف');
+      elsif b > a then f := f || ('اتصرف مروحة ' || s || ' بوصة زيادة عن اللي اتسجل'); end if;
+    end loop;
+  end if;
+  return to_jsonb(f);
+end $$;
+
+create or replace function review_job(i installations) returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', i.id, 'code', i.code, 'time', i.time_text, 'customer', i.customer_name, 'address', i.address, 'team', i.team_text,
+    'status', i.status, 'collected', i.collected_at is not null, 'details', i.details, 'devices', i.devices_count,
+    'items', (select coalesce(jsonb_agg(jsonb_build_object('product_id', x.product_id, 'name', p.name, 'size', p.size, 'qty', x.qty, 'unit', p.unit, 'kind', p.kind,
+        'generic', p.from_quote and p.kind = 'extra') order by p.kind <> 'device', p.name, p.size), '[]')
+      from installation_items x join products p on p.id = x.product_id where x.installation_id = i.id),
+    'spec', (select jsonb_build_object('units', r.units, 'warranty', r.warranty, 'pre', r.pre_installed) from install_review r where r.installation_id = i.id),
+    -- before anything is saved: one unit per fan that left the stock, its size filled in
+    'suggest', (select coalesce(jsonb_agg(jsonb_build_object('fan', (ar_nums(p.size))[1], 'hole', null, 'b2b', false)), '[]')
+      from installation_items x join products p on p.id = x.product_id, generate_series(1, greatest(1, round(x.qty)::int))
+      where x.installation_id = i.id and p.kind = 'device' and p.size is not null),
+    'expected', (select review_expected(r.units) from install_review r where r.installation_id = i.id),
+    'flags', review_flags(i.id),
+    'reviewed_at', (select r.reviewed_at from install_review r where r.installation_id = i.id))
+$$;
+
+-- the day: its installed jobs, the jobs of that day not marked installed yet, and the days still open
+create or replace function review_list(p_day date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('stock'); d date := coalesce(p_day, cairo_today()); st date := coalesce(setting('review_start', 'null') #>> '{}', cairo_today()::text)::date;
+begin
+  return jsonb_build_object('day', d, 'today', cairo_today(),
+    'closed', (select jsonb_build_object('by', a.name, 'at', c.closed_at, 'installs', c.installs, 'flagged', c.flagged) from stock_day_close c join app_users a on a.id = c.closed_by where c.day = d),
+    'open_days', (select coalesce(jsonb_agg(x.day order by x.day), '[]') from (
+        select distinct i.scheduled_date as day from installations i
+        where i.status = 'installed' and not i.off_system and i.scheduled_date between greatest(st, cairo_today() - 14) and cairo_today()
+          and not exists (select 1 from install_review r where r.installation_id = i.id and r.reviewed_at is not null)) x),
+    'late', (select count(*) from installations i where i.scheduled_date = d and i.status = 'installed' and not i.off_system
+          and exists (select 1 from stock_day_close c where c.day = d)
+          and not exists (select 1 from install_review r where r.installation_id = i.id and r.reviewed_at is not null)),
+    'pending', (select count(*) from installations i where i.scheduled_date = d and not i.off_system and i.status in ('new', 'seen', 'distributed')),
+    'jobs', (select coalesce(jsonb_agg(review_job(i) order by i.time_text nulls last, i.id), '[]') from installations i
+             where i.scheduled_date = d and i.status = 'installed' and not i.off_system));
+end $$;
+
+-- what can be picked for a job: stock items only (no quote services, no company tools, nothing counted by money), with the quantity in stock
+create or replace function review_catalog() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('stock');
+begin
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'size', p.size, 'unit', p.unit, 'group', g.name, 'qty', stock_qty(p.id))
+            order by coalesce(g.sort, 999), p.name, (ar_nums(p.size))[1] nulls first), '[]')
+          from products p left join product_groups g on g.id = p.group_id
+          where p.active and not coalesce(g.consumable, false) and coalesce(g.name, '') not in ('إضافات الكوتيشن', 'أصول الشركة'));
+end $$;
+
+-- Youssef corrects a job: the units, the warranty, «مؤسس من قبل», and what was taken. Stock already taken is put back and taken again.
+create or replace function review_save(p_id bigint, p_spec jsonb, p_items jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock'); i installations; it jsonb; un jsonb; before_items jsonb; clean jsonb := '[]';
+begin
+  select * into i from installations where id = p_id for update;
+  if not found or i.off_system or i.status <> 'installed' then raise exception 'not_found'; end if;
+  -- a job reviewed at a close is locked; one marked installed after its day was closed can still be reviewed
+  if exists (select 1 from install_review r where r.installation_id = p_id and r.reviewed_at is not null) then raise exception 'day_closed'; end if;
+  if p_spec is not null then
+    for un in select * from jsonb_array_elements(coalesce(p_spec->'units', '[]')) loop
+      if coalesce((un->>'b2b')::boolean, false) then
+        if nullif(un->>'fan', '') is not null and (un->>'fan')::int not in (4, 5, 6, 8, 10, 12, 14) then raise exception 'bad_state'; end if;
+        clean := clean || jsonb_build_array(jsonb_build_object('fan', nullif(un->>'fan', '')::int, 'hole', null, 'b2b', true));
+      else
+        if nullif(un->>'fan', '') is not null and (un->>'fan')::int not in (4, 5, 6, 8, 10, 12, 14) then raise exception 'bad_state'; end if;
+        if nullif(un->>'hole', '') is not null and (un->>'hole')::int not in (4, 5, 6, 8, 10, 12) then raise exception 'bad_state'; end if;
+        clean := clean || jsonb_build_array(jsonb_build_object('fan', nullif(un->>'fan', '')::int, 'hole', nullif(un->>'hole', '')::int, 'b2b', false));
+      end if;
+    end loop;
+    if coalesce(p_spec->>'warranty', '') not in ('', 'both', 'device', 'install') then raise exception 'bad_state'; end if;
+    insert into install_review (installation_id, units, warranty, pre_installed, updated_by, updated_at)
+    values (p_id, clean, nullif(p_spec->>'warranty', ''), coalesce((p_spec->>'pre')::boolean, false), u.id, now())
+    on conflict (installation_id) do update set units = excluded.units, warranty = excluded.warranty, pre_installed = excluded.pre_installed,
+      updated_by = u.id, updated_at = now();
+  end if;
+  if p_items is not null then
+    select coalesce(jsonb_agg(jsonb_build_object('product_id', product_id, 'qty', qty)), '[]') into before_items from installation_items where installation_id = p_id;
+    if i.stock_done_at is not null then perform stock_return(p_id); end if;
+    delete from installation_items where installation_id = p_id;
+    for it in select * from jsonb_array_elements(p_items) loop
+      if coalesce((it->>'qty')::numeric, 0) > 0 then
+        insert into installation_items (installation_id, product_id, qty) values (p_id, (it->>'product_id')::bigint, (it->>'qty')::numeric);
+      end if;
+    end loop;
+    perform log_event(p_id, 'review_items', jsonb_build_object('before', before_items, 'after', p_items));
+    perform stock_deduct(p_id);
+  end if;
+  return review_job((select x from installations x where x.id = p_id));
+end $$;
+
+-- closes the day: every installed job needs its units; what looks wrong is kept with the close and sent to management
+create or replace function review_close(p_day date) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('stock'); i record; n int := 0; bad int := 0; fl jsonb; lines text[] := '{}'; new_notes jsonb := '[]'; missing text[] := '{}';
+  was stock_day_close; late boolean; todo bigint[];
+begin
+  if p_day > cairo_today() then raise exception 'future_day'; end if;
+  select * into was from stock_day_close where day = p_day;
+  late := was.day is not null;
+  -- the jobs to review: all of the day's installed jobs, or after a close only those marked installed since
+  todo := array(select i2.id from installations i2 where i2.scheduled_date = p_day and i2.status = 'installed' and not i2.off_system
+    and not exists (select 1 from install_review r where r.installation_id = i2.id and r.reviewed_at is not null) order by i2.id);
+  if late and cardinality(todo) = 0 then raise exception 'already_closed'; end if;
+  for i in select x.* from installations x where x.id = any(todo) order by x.id loop
+    if not exists (select 1 from install_review r where r.installation_id = i.id and review_units_ok(r.units)) then missing := missing || i.code; end if;
+  end loop;
+  if cardinality(missing) > 0 then raise exception 'spec_missing:%', array_to_string(missing, '، '); end if;
+  for i in select x.* from installations x where x.id = any(todo) order by x.id loop
+    fl := review_flags(i.id); n := n + 1;
+    update install_review set flags = fl, reviewed_by = u.id, reviewed_at = now() where installation_id = i.id;
+    if jsonb_array_length(fl) > 0 then
+      bad := bad + 1; lines := lines || (i.code || ': ' || (fl->>0));
+      new_notes := new_notes || jsonb_build_array(jsonb_build_object('id', i.id, 'code', i.code, 'flags', fl));
+    end if;
+  end loop;
+  if late then
+    update stock_day_close set installs = installs + n, flagged = flagged + bad, notes = stock_day_close.notes || new_notes where day = p_day;
+  else
+    insert into stock_day_close (day, closed_by, installs, flagged, notes) values (p_day, u.id, n, bad, new_notes);
+  end if;
+  perform notify(array_remove(mgmt_ids(), u.id), 'stock_review',
+    u.name || case when late then ' راجع تركيبات متأخرة يوم ' else ' قفل مخزن يوم ' end || to_char(p_day, 'DD/MM'),
+    case when n = 0 then 'مفيش تركيبات في اليوم ده' when bad = 0 then n || ' تركيبة، كلها مظبوطة'
+      else n || ' تركيبة، ' || bad || ' فيها ملاحظات — ' || array_to_string(lines, ' | ') end, 'review', null);
+  return jsonb_build_object('ok', true, 'installs', n, 'flagged', bad);
+end $$;
+
+-- pg_cron, every 15 minutes in the evening: from 21:00 Cairo, a day with installed jobs that is not closed is told to management, once a day
+create or replace function review_night_check() returns int language plpgsql security definer set search_path = public as $$
+declare d date; days text[] := '{}'; today date := cairo_today(); st date := coalesce(setting('review_start', 'null') #>> '{}', cairo_today()::text)::date;
+begin
+  if extract(hour from now() at time zone 'Africa/Cairo') < 21 then return 0; end if;
+  if coalesce(setting('review_night_told', 'null') #>> '{}', '') = today::text then return 0; end if;
+  for d in select distinct i.scheduled_date from installations i
+           where i.status = 'installed' and not i.off_system and i.scheduled_date between greatest(st, today - 7) and today
+             and not exists (select 1 from install_review r where r.installation_id = i.id and r.reviewed_at is not null) order by 1 loop
+    days := days || to_char(d, 'DD/MM');
+  end loop;
+  insert into settings (key, value) values ('review_night_told', to_jsonb(today::text)) on conflict (key) do update set value = excluded.value;
+  if cardinality(days) = 0 then return 0; end if;
+  perform notify(mgmt_ids(), 'stock_review', 'المخزن لسه ما اتقفلش',
+    'أيام لسه مفتوحة: ' || array_to_string(days, '، ') || '. المخزن لازم يتقفل يوم بيوم.', 'review', null);
+  return cardinality(days);
+end $$;
+
 
 -- ===== 31_fleet.sql =====
 -- ───────────── the vans, live ─────────────
@@ -5297,7 +5582,7 @@ do $$ declare f text; begin
   foreach f in array array['app_me()', 'installations_list(date, date, text)', 'installation_get(bigint)', 'installation_save(bigint, jsonb)',
     'installation_status(bigint, text, text, date, text)', 'installation_location_ok(bigint)', 'installation_missing_ok(bigint)', 'installation_customer_set(bigint, text, text, boolean)', 'installation_comment(bigint, text)', 'installation_team_text(bigint)',
     'collection_record(bigint, text, numeric, bigint, text)', 'discount_request(bigint, numeric, text)', 'discount_decide(bigint, boolean)',
-    'refund_record(bigint, numeric, bigint, text)', 'warranty_activate(bigint, text, boolean)', 'warranty_new_code(bigint)', 'warranty_create(jsonb)', 'warranty_suspend(bigint, boolean, text)',
+    'refund_record(bigint, numeric, bigint, text)', 'warranty_activate(bigint, text, boolean)', 'warranty_new_code(bigint)', 'warranty_create(jsonb)', 'stock_old_list()', 'review_list(date)', 'review_catalog()', 'review_save(bigint, jsonb, jsonb)', 'review_close(date)', 'warranty_suspend(bigint, boolean, text)',
     'tickets_list(text)', 'ticket_update(bigint, text, text)', 'engineers_list(text)', 'engineer_get(bigint)', 'engineer_save(bigint, jsonb)',
     'engineer_new_pin(bigint)', 'installation_link_engineer(bigint, bigint)', 'payout_request_admin(bigint, text)', 'payout_confirm(bigint, text)',
     'payout_pay(bigint, bigint)', 'payout_reject(bigint, text)', 'payouts_list(text)', 'accounts_list()', 'my_accounts()', 'dashboard(date, date)',
