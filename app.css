@@ -788,3 +788,23 @@ button.kv { color: inherit; text-align: start; }
 .inv-row { display: grid; grid-template-columns: 1fr 64px 40px; gap: 8px; align-items: center; margin-bottom: 8px; }
 .inv-row .qty { text-align: center; }
 .inv-row .round { width: 40px; height: 40px; }
+
+/* sales shifts: Mohamed's week grid and the salesperson's coming days */
+.cell.sh { font-size: 11.5px; min-width: 0; height: 46px; white-space: nowrap; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; line-height: 1.1; padding: 0 2px; }
+.cell.sh b { font-size: 14px; font-weight: 600; }
+.cell.sh small { font-size: 10.5px; opacity: .8; }
+.tgrid td:has(.cell.sh) { padding: 2px; }
+.cell.sh.usual { color: var(--text3); }
+.cell.sh.set { background: rgba(120, 150, 255, .18); color: #CFDBFF; }
+.cell.sh.off { background: rgba(233, 178, 92, .16); color: #F4D29C; }
+.cell.sh.past { opacity: .45; }
+.myshifts { margin-top: 12px; }
+.ms-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.ms-d { border-radius: 12px; padding: 8px 2px; text-align: center; background: var(--glass); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+.ms-d small { font-size: 11px; color: var(--text3); }
+.ms-d b { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.ms-d.today { border-color: rgba(255, 255, 255, .45); }
+.ms-d.off { background: rgba(233, 178, 92, .1); border-color: rgba(233, 178, 92, .3); }
+.ms-d.off b { color: #F4D29C; }
+.ms-req { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 10px 12px; border-radius: 12px; background: var(--glass); border: 1px solid var(--line); font-size: 14px; }
+.ms-x { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: var(--text3); }

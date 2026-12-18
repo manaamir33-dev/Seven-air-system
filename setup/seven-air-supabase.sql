@@ -3032,7 +3032,7 @@ $$;
 create or replace function sales_me(p_month date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare u app_users := must('is_sales'); m date := month_of(coalesce(p_month, cairo_today())); a attendance := att_today(u.id);
 begin
-  return jsonb_build_object('stats', sales_month_stats(u.id, m), 'rules', sales_rules(),
+  return jsonb_build_object('stats', sales_month_stats(u.id, m), 'rules', sales_rules(), 'shift', shift_json(u.id, cairo_today()),
     'today', jsonb_build_object('day', cairo_today(), 'status', a.status, 'in', a.check_in, 'out', a.check_out, 'late', a.late_minutes, 'break', a.break_minutes,
       'on_break', a.break_start is not null, 'break_since', a.break_start),
     'daily', daily_rows(u.id, cairo_today() - 6, cairo_today()), 'late_cases', late_list(u.id, m),
@@ -3489,7 +3489,7 @@ begin
     perform notify(array_remove(key_ids(array['owner', 'mohamed']), u.id), 'crm_exception', u.name || ' رفض استثناء ' || nm, ex.reason, 'crm', ex.id);
   elsif ex.owner_ok and ex.manager_ok then
     o := crm_open_at(now(), ex.sales_id);
-    update quote_exceptions set status = 'approved', until = ((o at time zone 'Africa/Cairo')::date + (r->>'shift_end')::time) at time zone 'Africa/Cairo' where id = p_id returning * into ex;
+    update quote_exceptions set status = 'approved', until = ((o at time zone 'Africa/Cairo')::date + shift_end_on(ex.sales_id, (o at time zone 'Africa/Cairo')::date)) at time zone 'Africa/Cairo' where id = p_id returning * into ex;
     perform notify(array[ex.sales_id], 'crm_exception', 'اتوافق على الاستثناء', 'تقدر تعمل كوتيشنز لحد ' || to_char(ex.until at time zone 'Africa/Cairo', 'HH24:MI') || '، وبرضه لازم تكلّم العملاء', 'crm_me', null);
     perform notify(key_ids(array['owner', 'mohamed']), 'crm_exception', 'استثناء ' || nm || ' اتفتح', 'لحد ' || to_char(ex.until at time zone 'Africa/Cairo', 'HH24:MI'), 'crm', ex.id);
   else
@@ -4867,6 +4867,242 @@ begin
 end $$;
 
 
+-- ===== 33_shifts.sql =====
+-- The sales team's week: Mohamed sets each person's shift for each day (from–to, or a day off). A day nobody set keeps
+-- the usual hours (sales_rules). Lateness counts from that day's start, closing early from its end, and the customer
+-- follow-ups (CRM) only fall inside that person's shifts. A salesperson can ask for a day off or a later start;
+-- Mohamed (or Mana) says yes or no, and a yes goes straight into the week.
+alter table attendance add column shift_start time, add column shift_end time;
+
+create table shift_requests (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references app_users(id),
+  day date not null,
+  kind text not null check (kind in ('off', 'late')),
+  new_start time,                                  -- for «late»: the start asked for
+  reason text,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'cancelled')),
+  decided_by uuid references app_users(id), decided_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index on shift_requests (status, day);
+
+-- ───────────── the shift on a given day ─────────────
+create or replace function shift_start_on(p_user uuid, p_day date) returns time language sql stable security definer set search_path = public as $$
+  select coalesce((select shift_start from attendance where user_id = p_user and day = p_day), (sales_rules()->>'shift_start')::time)
+$$;
+create or replace function shift_end_on(p_user uuid, p_day date) returns time language sql stable security definer set search_path = public as $$
+  select coalesce((select shift_end from attendance where user_id = p_user and day = p_day), (sales_rules()->>'shift_end')::time)
+$$;
+create or replace function shift_off_on(p_user uuid, p_day date) returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from attendance where user_id = p_user and day = p_day and status = 'off')
+$$;
+create or replace function shift_json(p_user uuid, p_day date) returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('day', p_day, 'off', shift_off_on(p_user, p_day),
+    'start', to_char(shift_start_on(p_user, p_day), 'HH24:MI'), 'end', to_char(shift_end_on(p_user, p_day), 'HH24:MI'),
+    'set', exists (select 1 from attendance a where a.user_id = p_user and a.day = p_day and (a.status = 'off' or a.shift_start is not null)),
+    'in', (select check_in from attendance a where a.user_id = p_user and a.day = p_day))
+$$;
+
+-- ───────────── shift opening and closing use the day's own hours ─────────────
+create or replace function att_check_in() returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('is_sales'); late int; a attendance := att_today(u.id);
+begin
+  if a.check_in is not null then raise exception 'already_in'; end if;
+  if a.status = 'off' then raise exception 'day_off'; end if;
+  late := greatest(0, floor(extract(epoch from (cairo_now() - (cairo_today() + shift_start_on(u.id, cairo_today())))) / 60))::int;
+  insert into attendance (user_id, day, check_in, late_minutes) values (u.id, cairo_today(), now(), late)
+  on conflict (user_id, day) do update set check_in = now(), late_minutes = late;
+  return jsonb_build_object('ok', true, 'late', late, 'case', late_apply(u.id, cairo_today(), late));
+end $$;
+
+create or replace function att_check_out() returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('is_sales'); a attendance := att_today(u.id); e time := shift_end_on(u.id, cairo_today());
+begin
+  if a.check_in is null or a.check_out is not null then raise exception 'bad_state'; end if;
+  update attendance set check_out = now(), break_start = null,
+    break_minutes = break_minutes + case when break_start is not null then floor(extract(epoch from now() - break_start) / 60)::int else 0 end,
+    early_minutes = greatest(0, ceil(extract(epoch from ((cairo_today() + e) - cairo_now())) / 60))::int
+  where id = a.id returning * into a;
+  if a.early_minutes > 0 then
+    perform notify(key_ids(array['owner', 'mohamed']), 'late', u.name || ' قفل بدري ' || a.early_minutes || ' دقيقة', 'قفل الساعة ' || to_char(cairo_now(), 'HH24:MI') || ' والشيفت لحد ' || to_char(e, 'HH24:MI'), 'sales', null);
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- ───────────── customer follow-ups land inside each person's own shifts ─────────────
+create or replace function crm_open_at(p_ts timestamptz, p_user uuid) returns timestamptz language plpgsql stable security definer set search_path = public as $$
+declare l timestamp := p_ts at time zone 'Africa/Cairo'; d date := l::date; tm time := l::time; i int := 0; s time; e time;
+begin
+  while i < 21 loop
+    if not shift_off_on(p_user, d) then
+      s := shift_start_on(p_user, d); e := shift_end_on(p_user, d);
+      if tm < s then tm := s; end if;
+      if tm < e then return (d + tm) at time zone 'Africa/Cairo'; end if;
+    end if;
+    d := d + 1; tm := '00:00'; i := i + 1;
+  end loop;
+  return ((l::date + 1) + (sales_rules()->>'shift_start')::time) at time zone 'Africa/Cairo';
+end $$;
+
+create or replace function crm_deadline(p_from timestamptz, p_minutes int, p_user uuid) returns timestamptz language plpgsql stable security definer set search_path = public as $$
+declare o timestamptz := crm_open_at(p_from, p_user); l timestamp;
+begin
+  l := o at time zone 'Africa/Cairo';
+  if l + make_interval(mins => p_minutes) > l::date + shift_end_on(p_user, l::date) then o := crm_open_at((l::date + 1)::timestamp at time zone 'Africa/Cairo', p_user); end if;
+  return o + make_interval(mins => p_minutes);
+end $$;
+
+create or replace function crm_plan_no_answer(n int, p_from timestamptz, p_user uuid) returns timestamptz language plpgsql stable security definer set search_path = public as $$
+declare st jsonb := crm_rules()->'no_answer_steps'->(n - 1); l timestamp := p_from at time zone 'Africa/Cairo';
+  s time := shift_start_on(p_user, l::date); e time := shift_end_on(p_user, l::date); other time;
+begin
+  if st is null then return null; end if;
+  if st ? 'h' then return crm_open_at(p_from + make_interval(hours => (st->>'h')::int), p_user); end if;
+  other := case when l::time < s + (e - s) / 2 then e - interval '2 hours' else s + interval '1 hour' end;
+  return crm_open_at(((l::date + (st->>'d')::int) + other) at time zone 'Africa/Cairo', p_user);
+end $$;
+
+create or replace function crm_plan_thinking(k int, p_from timestamptz, p_user uuid) returns timestamptz language plpgsql stable security definer set search_path = public as $$
+declare dd jsonb := crm_rules()->'thinking_days'->(k - 1); l timestamp := p_from at time zone 'Africa/Cairo';
+  tm time := least(greatest(l::time, shift_start_on(p_user, l::date)), shift_end_on(p_user, l::date) - interval '1 hour');   -- a call made after hours plans inside the shift
+begin
+  if dd is null then return null; end if;
+  return crm_open_at(((l::date + (dd #>> '{}')::int) + tm) at time zone 'Africa/Cairo', p_user);
+end $$;
+
+-- ───────────── Mohamed's week ─────────────
+create or replace function sales_week(p_start date default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('sales_manager'); s date := week_start_of(coalesce(p_start, cairo_today()));
+begin
+  return jsonb_build_object('starts_on', s, 'ends_on', s + 6, 'today', cairo_today(),
+    'usual', jsonb_build_object('start', sales_rules()->>'shift_start', 'end', sales_rules()->>'shift_end'),
+    'days', (select jsonb_agg(s + k order by k) from generate_series(0, 6) k),
+    'people', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name,
+        'days', (select jsonb_agg(shift_json(p.id, s + k) order by k) from generate_series(0, 6) k)) order by p.name), '[]')
+      from app_users p where p.role = 'sales' and p.active),
+    'requests', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'user_id', r.user_id, 'name', p.name, 'day', r.day, 'kind', r.kind,
+        'new_start', to_char(r.new_start, 'HH24:MI'), 'usual_start', to_char(shift_start_on(r.user_id, r.day), 'HH24:MI'), 'reason', r.reason, 'at', r.created_at) order by r.day, r.id), '[]')
+      from shift_requests r join app_users p on p.id = r.user_id where r.status = 'pending' and r.day >= cairo_today()));
+end $$;
+
+-- Set one person's shift on one or more days: hours, or a day off. Days already over cannot change.
+create or replace function sales_shift_set(p_user uuid, p_days jsonb, p_off boolean, p_start time default null, p_end time default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager'); p app_users; d date; soon boolean := false;
+  days date[] := (select array_agg(x::date order by x::date) from jsonb_array_elements_text(case when jsonb_typeof(p_days) = 'array' then p_days else '[]' end) x);
+begin
+  select * into p from app_users where id = p_user and role = 'sales' and active;
+  if not found then raise exception 'not_found'; end if;
+  if coalesce(array_length(days, 1), 0) = 0 then raise exception 'bad_state'; end if;
+  if not p_off and (p_start is null or p_end is null or p_end <= p_start) then raise exception 'bad_hours'; end if;
+  foreach d in array days loop
+    if d < cairo_today() then raise exception 'past_day'; end if;
+    if p_off and exists (select 1 from attendance where user_id = p_user and day = d and check_in is not null) then raise exception 'shift_open'; end if;
+    insert into attendance (user_id, day, status, shift_start, shift_end)
+    values (p_user, d, case when p_off then 'off' else 'work' end, case when p_off then null else p_start end, case when p_off then null else p_end end)
+    on conflict (user_id, day) do update set status = excluded.status, shift_start = excluded.shift_start, shift_end = excluded.shift_end;
+    if d <= cairo_today() + 1 then soon := true; end if;
+  end loop;
+  if soon and p_user <> u.id then
+    perform notify(array[p_user], 'shift', case when p_off then 'اتسجلّك إجازة' else 'ميعاد شيفتك اتغير' end,
+      (select string_agg(case when x = cairo_today() then 'النهاردة' when x = cairo_today() + 1 then 'بكره' else to_char(x, 'DD/MM') end, ' و' order by x) from unnest(days) x where x <= cairo_today() + 1)
+      || case when p_off then '' else ': من ' || to_char(p_start, 'HH24:MI') || ' لـ ' || to_char(p_end, 'HH24:MI') end, 'shifts_me', null);
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Back to the usual hours on those days.
+create or replace function sales_shift_clear(p_user uuid, p_days jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager');
+  days date[] := (select array_agg(x::date) from jsonb_array_elements_text(case when jsonb_typeof(p_days) = 'array' then p_days else '[]' end) x);
+begin
+  if exists (select 1 from unnest(days) x where x < cairo_today()) then raise exception 'past_day'; end if;
+  update attendance set status = 'work', shift_start = null, shift_end = null where user_id = p_user and day = any(days)
+    and check_in is null;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- This week copied from the one before, for everyone, on the days still to come.
+create or replace function sales_week_copy(p_start date) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager'); s date := week_start_of(p_start); n int := 0; r record;
+begin
+  for r in select a.user_id, a.day + 7 as day, a.status, a.shift_start, a.shift_end from attendance a join app_users p on p.id = a.user_id
+           where p.role = 'sales' and p.active and a.day between s - 7 and s - 1 and (a.status = 'off' or a.shift_start is not null) loop
+    if r.day >= cairo_today() and not exists (select 1 from attendance x where x.user_id = r.user_id and x.day = r.day and x.check_in is not null) then
+      insert into attendance (user_id, day, status, shift_start, shift_end) values (r.user_id, r.day, r.status, r.shift_start, r.shift_end)
+      on conflict (user_id, day) do update set status = excluded.status, shift_start = excluded.shift_start, shift_end = excluded.shift_end;
+      n := n + 1;
+    end if;
+  end loop;
+  return jsonb_build_object('ok', true, 'days', n);
+end $$;
+
+-- ───────────── the salesperson's side ─────────────
+create or replace function my_shifts() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('is_sales'); s date := week_start_of(cairo_today());
+begin
+  return jsonb_build_object('today', cairo_today(),
+    'days', (select jsonb_agg(shift_json(u.id, s + k) order by k) from generate_series(0, 13) k where s + k >= cairo_today() - 1),
+    'requests', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'day', r.day, 'kind', r.kind, 'new_start', to_char(r.new_start, 'HH24:MI'),
+        'reason', r.reason, 'status', r.status, 'at', r.created_at) order by r.id desc), '[]')
+      from shift_requests r where r.user_id = u.id and (r.status = 'pending' or r.decided_at > now() - interval '3 days') and r.day >= cairo_today() - 1));
+end $$;
+
+create or replace function shift_request(p_day date, p_kind text, p_start time default null, p_reason text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('is_sales'); rid bigint;
+begin
+  if p_day is null or p_day < cairo_today() or p_day > cairo_today() + 60 then raise exception 'bad_day'; end if;
+  if p_kind not in ('off', 'late') then raise exception 'bad_state'; end if;
+  if p_kind = 'late' and (p_start is null or p_start <= shift_start_on(u.id, p_day) or p_start >= shift_end_on(u.id, p_day)) then raise exception 'bad_hours'; end if;
+  if shift_off_on(u.id, p_day) then raise exception 'already_off'; end if;
+  if exists (select 1 from attendance where user_id = u.id and day = p_day and check_in is not null) then raise exception 'shift_open'; end if;
+  if exists (select 1 from shift_requests where user_id = u.id and day = p_day and status = 'pending') then raise exception 'already_asked'; end if;
+  insert into shift_requests (user_id, day, kind, new_start, reason) values (u.id, p_day, p_kind, case when p_kind = 'late' then p_start end, nullif(trim(coalesce(p_reason, '')), ''))
+  returning id into rid;
+  perform notify(key_ids(array['owner', 'mohamed']), 'shift_request',
+    u.name || case when p_kind = 'off' then ' طالب إجازة ' else ' طالب يبدأ متأخر ' end
+      || case when p_day = cairo_today() then 'النهاردة' when p_day = cairo_today() + 1 then 'بكره' else to_char(p_day, 'DD/MM') end,
+    case when p_kind = 'late' then 'يبدأ ' || to_char(p_start, 'HH24:MI') || ' بدل ' || to_char(shift_start_on(u.id, p_day), 'HH24:MI') else '' end
+      || coalesce(case when p_kind = 'late' then ' — ' else '' end || nullif(trim(coalesce(p_reason, '')), ''), ''), 'shifts', rid);
+  return jsonb_build_object('ok', true, 'id', rid);
+end $$;
+
+create or replace function shift_request_cancel(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('is_sales');
+begin
+  update shift_requests set status = 'cancelled', decided_at = now() where id = p_id and user_id = u.id and status = 'pending';
+  if not found then raise exception 'not_found'; end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function shift_request_decide(p_id bigint, p_approve boolean) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager'); r shift_requests; dtxt text;
+begin
+  select * into r from shift_requests where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if r.status <> 'pending' then raise exception 'already_decided'; end if;
+  if p_approve and r.day < cairo_today() then raise exception 'past_day'; end if;
+  update shift_requests set status = case when p_approve then 'approved' else 'rejected' end, decided_by = u.id, decided_at = now() where id = p_id;
+  if p_approve then
+    if r.kind = 'off' then
+      if exists (select 1 from attendance where user_id = r.user_id and day = r.day and check_in is not null) then raise exception 'shift_open'; end if;
+      insert into attendance (user_id, day, status) values (r.user_id, r.day, 'off')
+      on conflict (user_id, day) do update set status = 'off', shift_start = null, shift_end = null;
+    else
+      insert into attendance (user_id, day, status, shift_start, shift_end) values (r.user_id, r.day, 'work', r.new_start, shift_end_on(r.user_id, r.day))
+      on conflict (user_id, day) do update set status = 'work', shift_start = r.new_start, shift_end = shift_end_on(r.user_id, r.day);
+    end if;
+  end if;
+  dtxt := case when r.day = cairo_today() then 'النهاردة' when r.day = cairo_today() + 1 then 'بكره' else to_char(r.day, 'DD/MM') end;
+  perform notify(array[r.user_id], 'shift',
+    case when p_approve then 'اتوافق على ' else 'اترفض ' end || case when r.kind = 'off' then 'طلب الإجازة ' else 'طلب التأخير ' end || dtxt,
+    case when p_approve and r.kind = 'late' then 'الشيفت هيبدأ ' || to_char(r.new_start, 'HH24:MI') else u.name end, 'shifts_me', null);
+  return jsonb_build_object('ok', true);
+end $$;
+
+
 -- ===== 40_first_setup.sql =====
 -- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
 -- Before running: put the email Mana will sign up with in place of OWNER_EMAIL. The first sign-up with
@@ -4933,7 +5169,7 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'invoice_issue(bigint, jsonb)', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop
