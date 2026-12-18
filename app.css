@@ -131,7 +131,10 @@ button.row:active, a.row:active { transform: scale(.985); background: var(--glas
 .day-h:first-child { margin-top: 4px; }
 .day-h .n { color: var(--text3); }
 
-.job .when { font-size: 12.5px; color: var(--text2); display: flex; gap: 8px; align-items: center; }
+.job .when { font-size: 12.5px; color: var(--text2); display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+/* the time of the visit, readable from the list without opening the job */
+.job .hour { display: inline-flex; align-items: center; gap: 6px; font-size: 16px; font-weight: 600; color: #fff; background: rgba(255, 255, 255, .09); border: 1px solid rgba(255, 255, 255, .14); border-radius: 10px; padding: 4px 10px; }
+.job .hour.none { font-size: 13px; font-weight: 500; color: var(--amber); background: transparent; border-style: dashed; border-color: rgba(233, 178, 92, .45); }
 .job .code { color: var(--text3); font-size: 12px; direction: ltr; unicode-bidi: isolate; }
 .job .ttl { margin: 3px 0 2px; }
 .job .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
