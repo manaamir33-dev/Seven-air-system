@@ -700,6 +700,11 @@ button.kv { color: inherit; text-align: start; }
 .prog small { color: rgba(225, 233, 255, .72); font-size: 12.5px; line-height: 1.5; }
 .prog.care, .phero.care { background: radial-gradient(120% 90% at 100% 0%, rgba(120, 170, 255, .35), transparent 60%), linear-gradient(160deg, #1B3A7A, #0C1A3E); }
 .prog.partners, .phero.partners { background: radial-gradient(120% 90% at 100% 0%, rgba(214, 186, 120, .32), transparent 60%), linear-gradient(160deg, #3A2F57, #121530); }
+.prog.fleet, .phero.fleet { background: radial-gradient(120% 90% at 100% 0%, rgba(69, 196, 139, .28), transparent 60%), linear-gradient(160deg, #15405A, #0B1A3A); }
+.prog.wide { grid-column: 1 / -1; min-height: 0; flex-direction: row; align-items: center; gap: 14px; padding: 14px; }
+.prog.wide b { margin-top: 0; }
+.prog.wide .pg-ic { flex: none; }
+.prog.wide .grow b, .prog.wide .grow small { display: block; }
 .pg-ic { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: rgba(255, 255, 255, .1); border: 1px solid rgba(255, 255, 255, .14); }
 .phero { position: relative; overflow: hidden; border-radius: var(--r-lg); padding: 20px 18px; border: 1px solid rgba(200, 216, 255, .16); }
 .phero .wm { position: absolute; inset-inline-start: -30px; bottom: -40px; opacity: .07; }
@@ -771,7 +776,7 @@ button.kv { color: inherit; text-align: start; }
 .fl-tl { display: flex; flex-direction: column; gap: 8px; padding: 12px 0 4px; }
 .fl-ev { display: flex; align-items: center; gap: 10px; font-size: 13.5px; }
 .fl-t { color: var(--text3); font-size: 12px; min-width: 52px; font-variant-numeric: tabular-nums; }
-.fl-k { width: 9px; height: 9px; border-radius: 50%; background: var(--blue); flex: none; } .fl-k.arrived { background: var(--green); } .fl-k.back_base { background: #8C97B0; }
+.fl-k { width: 9px; height: 9px; border-radius: 50%; background: var(--blue); flex: none; } .fl-k.arrived { background: var(--green); } .fl-k.back_base { background: #8C97B0; } .fl-k.speeding { background: var(--red); }
 .fl-jobs { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .fl-jobs .fl-job { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 12px; background: var(--glass); color: var(--text); font-size: 13.5px; text-decoration: none; direction: inherit; }
 .fl-jobs .fl-job .n { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: rgba(140, 170, 255, .14); color: var(--ice); flex: none; }

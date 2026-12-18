@@ -4621,9 +4621,10 @@ create table team_events (
   id bigint generated always as identity primary key,
   team_id bigint not null references tech_teams(id),
   at timestamptz not null default now(),
-  kind text not null check (kind in ('left_base', 'arrived', 'left', 'back_base')),
+  kind text not null check (kind in ('left_base', 'arrived', 'left', 'back_base', 'speeding')),
   installation_id bigint references installations(id),
-  lat double precision, lon double precision
+  lat double precision, lon double precision,
+  speed numeric(6, 1)                        -- km/h, for speeding
 );
 create index on team_events (team_id, at desc);
 
@@ -4670,7 +4671,7 @@ create or replace function fleet_next_job(p_team bigint) returns jsonb language 
 $$;
 
 create or replace function fleet_last_kind(p_team bigint) returns text language sql stable security definer set search_path = public as $$
-  select kind from team_events where team_id = p_team and (at at time zone 'Africa/Cairo')::date = cairo_today() order by at desc, id desc limit 1
+  select kind from team_events where team_id = p_team and kind <> 'speeding' and (at at time zone 'Africa/Cairo')::date = cairo_today() order by at desc, id desc limit 1
 $$;
 -- when the team last set off (from the warehouse or from a customer) today
 create or replace function fleet_trip_start(p_team bigint) returns timestamptz language sql stable security definer set search_path = public as $$
@@ -4681,12 +4682,13 @@ create or replace function fleet_day_txt(p_team bigint) returns text language sq
   select (select count(*) from team_events where team_id = p_team and kind = 'arrived' and (at at time zone 'Africa/Cairo')::date = cairo_today())::text || ' تركيبات'
     || coalesce((select '، خرج ' || to_char(min(at) at time zone 'Africa/Cairo', 'HH24:MI') || '، ' || round(extract(epoch from (now() - min(at))) / 3600, 1)::text || ' ساعة بره'
         from team_events where team_id = p_team and kind = 'left_base' and (at at time zone 'Africa/Cairo')::date = cairo_today()), '')
+    || coalesce((select '، سرعة زايدة ' || count(*)::text || ' مرة' from team_events where team_id = p_team and kind = 'speeding' and (at at time zone 'Africa/Cairo')::date = cairo_today() having count(*) > 0), '')
 $$;
 
 -- One position from a phone. Called by the edge function with the team's token; everything else is worked out here.
 create or replace function fleet_ping(p_token text, p_lat double precision, p_lon double precision, p_speed numeric, p_acc numeric, p_batt int, p_at timestamptz)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare t tech_teams; base jsonb; j jsonb; nxt jsonb; d double precision; at_ts timestamptz := coalesce(p_at, now()); near_base boolean; was_near_base boolean;
+declare t tech_teams; base jsonb; j jsonb; nxt jsonb; d double precision; lim numeric; at_ts timestamptz := coalesce(p_at, now()); near_base boolean; was_near_base boolean;
 begin
   select * into t from tech_teams where track_token = p_token;
   if not found then raise exception 'not_found'; end if;
@@ -4694,6 +4696,13 @@ begin
   if t.last_at is not null and t.last_at >= at_ts then return jsonb_build_object('ok', true, 'dup', true); end if;
   if coalesce(p_acc, 0) > 300 then return jsonb_build_object('ok', true, 'skip', 'accuracy'); end if;
   insert into team_positions (team_id, at, lat, lon, speed, accuracy, battery) values (t.id, at_ts, p_lat, p_lon, p_speed, p_acc, p_batt);
+  -- too fast (speed arrives in km/h; a GPS spike is ignored by the accuracy and the ceiling); one alert per quarter hour
+  lim := coalesce((select (value->>'speed_limit')::numeric from settings where key = 'fleet'), 100);
+  if coalesce(p_speed, 0) >= lim and p_speed < 200 and coalesce(p_acc, 0) <= 50
+     and not exists (select 1 from team_events e where e.team_id = t.id and e.kind = 'speeding' and e.at > at_ts - interval '15 minutes') then
+    insert into team_events (team_id, at, kind, lat, lon, speed) values (t.id, at_ts, 'speeding', p_lat, p_lon, p_speed);
+    perform notify(mgmt_ids(), 'fleet', t.name || ' ماشي بسرعة ' || round(p_speed)::text || ' كم/س', to_char(at_ts at time zone 'Africa/Cairo', 'HH24:MI') || ' — الحد ' || round(lim)::text, 'fleet', t.id);
+  end if;
   base := (select value from settings where key = 'base');
   -- the warehouse: within 150 m is «there», beyond 500 m is «moved» (the gap stops a parked van from flickering)
   near_base := base ? 'lat' and geo_m(p_lat, p_lon, (base->>'lat')::double precision, (base->>'lon')::double precision) < 150;
@@ -4741,7 +4750,7 @@ create or replace function fleet_now() returns jsonb language plpgsql stable sec
 declare u app_users := must('manage'); base jsonb := (select value from settings where key = 'base');
 begin
   return jsonb_build_object(
-    'base', base,
+    'base', base, 'speed_limit', coalesce((select (value->>'speed_limit')::numeric from settings where key = 'fleet'), 100),
     'teams', (select coalesce(jsonb_agg(x order by (x->>'linked')::boolean desc, x->>'name'), '[]') from (
       select jsonb_build_object('id', t.id, 'name', t.name, 'linked', t.track_token is not null,
         'at', t.last_at, 'lat', t.last_lat, 'lon', t.last_lon, 'speed', t.last_speed, 'battery', t.last_batt,
@@ -4753,9 +4762,10 @@ begin
         'trip_start', fleet_trip_start(t.id), 'last_kind', fleet_last_kind(t.id),
         'at_job', (select installation_id from team_events e where e.team_id = t.id and e.kind = 'arrived' and (e.at at time zone 'Africa/Cairo')::date = cairo_today()
           and not exists (select 1 from team_events x where x.team_id = t.id and x.kind = 'left' and x.installation_id = e.installation_id and x.at > e.at) order by e.at desc limit 1),
-        'events', (select coalesce(jsonb_agg(jsonb_build_object('kind', e.kind, 'at', e.at, 'job', e.installation_id,
+        'events', (select coalesce(jsonb_agg(jsonb_build_object('kind', e.kind, 'at', e.at, 'job', e.installation_id, 'speed', e.speed,
             'customer', (select customer_name from installations where id = e.installation_id)) order by e.at), '[]')
-          from team_events e where e.team_id = t.id and (e.at at time zone 'Africa/Cairo')::date = cairo_today())) x
+          from team_events e where e.team_id = t.id and (e.at at time zone 'Africa/Cairo')::date = cairo_today()),
+        'max_speed', (select max(speed) from team_positions p where p.team_id = t.id and (p.at at time zone 'Africa/Cairo')::date = cairo_today() and coalesce(p.accuracy, 0) <= 50 and p.speed < 200)) x
       from tech_teams t)));
 end $$;
 
@@ -4764,7 +4774,7 @@ create or replace function fleet_day(p_team bigint, p_day date) returns jsonb la
 declare u app_users := must('manage');
 begin
   return jsonb_build_object(
-    'events', (select coalesce(jsonb_agg(jsonb_build_object('kind', e.kind, 'at', e.at, 'job', e.installation_id, 'lat', e.lat, 'lon', e.lon,
+    'events', (select coalesce(jsonb_agg(jsonb_build_object('kind', e.kind, 'at', e.at, 'job', e.installation_id, 'lat', e.lat, 'lon', e.lon, 'speed', e.speed,
         'customer', (select customer_name from installations where id = e.installation_id)) order by e.at), '[]')
       from team_events e where e.team_id = p_team and (e.at at time zone 'Africa/Cairo')::date = p_day),
     'trail', (select coalesce(jsonb_agg(jsonb_build_array(p.lat, p.lon, p.at) order by p.at), '[]')
@@ -4780,6 +4790,16 @@ begin
     where id = p_id returning * into t;
   if not found then raise exception 'not_found'; end if;
   return jsonb_build_object('id', t.id, 'name', t.name, 'token', t.track_token, 'linked_at', t.last_at);
+end $$;
+
+-- the speed above which management hears about it (km/h)
+create or replace function fleet_limit_set(p_kmh numeric) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('techs');
+begin
+  if p_kmh < 40 or p_kmh > 160 then raise exception 'bad_state'; end if;
+  insert into settings (key, value, updated_by) values ('fleet', jsonb_build_object('speed_limit', p_kmh), u.id)
+    on conflict (key) do update set value = settings.value || jsonb_build_object('speed_limit', p_kmh), updated_by = u.id, updated_at = now();
+  return jsonb_build_object('ok', true);
 end $$;
 
 -- The owner stands in the warehouse once and taps «ده المخزن»: from then on leaving and coming back are noticed.
@@ -4858,7 +4878,7 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'fleet_now()', 'fleet_day(bigint, date)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop
