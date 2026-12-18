@@ -813,3 +813,33 @@ button.kv { color: inherit; text-align: start; }
 .ms-d.off b { color: #F4D29C; }
 .ms-req { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 10px 12px; border-radius: 12px; background: var(--glass); border: 1px solid var(--line); font-size: 14px; }
 .ms-x { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: var(--text3); }
+/* Mohamed's home: the sales team right now */
+.st-list { padding: 4px 14px; }
+.st-row { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); color: inherit; }
+.st-row:last-child { border-bottom: 0; }
+.st-row .avatar { position: relative; width: 40px; height: 40px; }
+.st-dot { position: absolute; inset-inline-end: -1px; bottom: -1px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--bg, #06102e); background: #5B6788; }
+.st-dot.green { background: #45C48B; } .st-dot.amber { background: #F2B84B; } .st-dot.red { background: #F0606B; }
+.st-row b { display: block; font-size: 15.5px; font-weight: 600; }
+.st-row small { display: block; color: var(--text2); font-size: 12.5px; margin-top: 2px; }
+.st-n { text-align: end; flex: none; }
+.st-n small { color: var(--text3); font-size: 11.5px; }
+.st-c { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 99px; font-weight: 600; font-size: 13px; }
+.st-c.amber { background: rgba(242, 184, 75, .14); color: #F7CF7E; } .st-c.red { background: rgba(240, 96, 107, .16); color: #FF9AA2; } .st-c.ok { background: rgba(69, 196, 139, .12); color: #8BE7BC; }
+.st-help { color: var(--text3); font-size: 12px; margin: 8px 6px 0; line-height: 1.6; }
+/* the salesperson's home: to-do rows and the month in one card */
+.todo { padding: 2px 14px; }
+.td-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 0; border-bottom: 1px solid var(--line); color: inherit; text-align: start; font-size: 15px; }
+.td-row:last-child { border-bottom: 0; }
+.td-row.calm { color: var(--text2); }
+.td-ic { flex: none; width: 36px; height: 36px; border-radius: 12px; display: grid; place-items: center; background: rgba(255, 255, 255, .06); color: var(--text2); }
+.td-ic.red { background: rgba(240, 96, 107, .16); color: #FF9AA2; } .td-ic.amber { background: rgba(242, 184, 75, .14); color: #F7CF7E; } .td-ic.ok { background: rgba(69, 196, 139, .12); color: #8BE7BC; }
+.td-n { font-size: 17px; font-weight: 600; } .td-n.red { color: #FF9AA2; } .td-n.amber { color: #F7CF7E; }
+.month-card { display: block; margin-top: 14px; color: inherit; }
+.mc-h { display: flex; justify-content: space-between; align-items: center; color: var(--text2); font-size: 13.5px; }
+.mc-big { font-size: 26px; font-weight: 600; margin-top: 4px; }
+.mc-big small { font-size: 14px; color: var(--text3); font-weight: 400; }
+.mc-bar { height: 7px; border-radius: 99px; background: rgba(255, 255, 255, .08); margin: 10px 0 8px; overflow: hidden; }
+.mc-bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #7FA6FF, #fff); }
+.mc-line { font-size: 14px; font-weight: 500; }
+.mc-more { color: var(--text3); font-size: 12.5px; margin-top: 6px; }

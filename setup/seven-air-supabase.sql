@@ -5151,6 +5151,24 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+-- Mohamed's first look of the day: every salesperson's shift right now, who is waiting for a call, and what came in today.
+create or replace function sales_today() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('sales_manager'); d date := cairo_today();
+begin
+  return jsonb_build_object('today', d,
+    'requests', (select count(*) from shift_requests r where r.status = 'pending' and r.day >= d),
+    'people', (select coalesce(jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name, 'shift', shift_json(s.id, d),
+        'att', (select jsonb_build_object('in', a.check_in, 'out', a.check_out, 'late', a.late_minutes, 'on_break', a.break_start is not null)
+          from attendance a where a.user_id = s.id and a.day = d and a.check_in is not null),
+        'must_call', (select count(distinct q.customer_id) from quotes q where q.sales_id = s.id and q.call_due is not null and q.called_at is null),
+        'due', (select count(*) from customers c where c.sales_id = s.id and c.next_at <= now()),
+        'missed', (select count(*) from crm_misses m where m.sales_id = s.id and not m.void and (m.at at time zone 'Africa/Cairo')::date = d),
+        'quotes', (select count(*) from quotes q where q.sales_id = s.id and (q.created_at at time zone 'Africa/Cairo')::date = d),
+        'calls', (select count(*) from calls k where k.sales_id = s.id and (k.started_at at time zone 'Africa/Cairo')::date = d),
+        'blocked', exists (select 1 from crm_blocks b where b.user_id = s.id)) order by s.name), '[]')
+      from app_users s where s.role = 'sales' and s.active));
+end $$;
+
 
 -- ===== 40_first_setup.sql =====
 -- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
@@ -5218,7 +5236,7 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop
