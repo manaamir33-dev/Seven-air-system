@@ -4598,6 +4598,200 @@ begin
 end $$;
 
 
+-- ===== 31_fleet.sql =====
+-- ───────────── the vans, live ─────────────
+-- Each team leader's phone runs the free Traccar Client app, which posts its position to the seven-track edge
+-- function every half minute; the function calls fleet_ping. Management sees the vans on a map, where each is
+-- heading, how far it is and when it should arrive; arrivals and departures are noticed here, not tapped by anyone.
+
+alter table installations add column geo_lat double precision, add column geo_lon double precision;   -- from a short map link, expanded once by seven-track
+alter table tech_teams add column track_token text unique, add column last_at timestamptz, add column last_lat double precision, add column last_lon double precision,
+  add column last_speed numeric(6, 1), add column last_acc numeric(7, 1), add column last_batt int;
+
+create table team_positions (
+  id bigint generated always as identity primary key,
+  team_id bigint not null references tech_teams(id),
+  at timestamptz not null,
+  lat double precision not null, lon double precision not null,
+  speed numeric(6, 1), accuracy numeric(7, 1), battery int
+);
+create index on team_positions (team_id, at desc);
+
+create table team_events (
+  id bigint generated always as identity primary key,
+  team_id bigint not null references tech_teams(id),
+  at timestamptz not null default now(),
+  kind text not null check (kind in ('left_base', 'arrived', 'left', 'back_base')),
+  installation_id bigint references installations(id),
+  lat double precision, lon double precision
+);
+create index on team_events (team_id, at desc);
+
+-- metres between two points
+create or replace function geo_m(lat1 double precision, lon1 double precision, lat2 double precision, lon2 double precision) returns double precision language sql immutable as $$
+  select 2 * 6371000 * asin(sqrt(sin(radians(lat2 - lat1) / 2) ^ 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(radians(lon2 - lon1) / 2) ^ 2))
+$$;
+
+-- the coordinates a map link carries, if it carries any (links shortened by Google do not)
+create or replace function inst_coords(i installations) returns jsonb language sql immutable as $$
+  select case when i.geo_lat is not null then jsonb_build_object('lat', i.geo_lat, 'lon', i.geo_lon)
+    when m is null then null else jsonb_build_object('lat', m[1]::double precision, 'lon', m[2]::double precision) end
+  from (select regexp_match(coalesce(i.location_url, ''), '(-?\d{1,2}\.\d{2,}),\s*(-?\d{1,3}\.\d{2,})') m) x
+$$;
+-- a short link of a job of this team today that still needs expanding, for the edge function to resolve
+create or replace function fleet_short_link(p_token text) returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', i.id, 'url', i.location_url) from installations i join tech_teams t on t.id = i.team_id
+  where t.track_token = p_token and i.scheduled_date >= cairo_today() - 1 and i.status not in ('cancelled') and i.geo_lat is null
+    and i.location_url ~* 'goo\.gl|maps\.app|g\.page|short' and inst_coords(i) is null order by i.scheduled_date, i.id limit 1
+$$;
+create or replace function inst_geo_set(p_id bigint, p_lat double precision, p_lon double precision) returns void language sql security definer set search_path = public as $$
+  update installations set geo_lat = p_lat, geo_lon = p_lon where id = p_id and geo_lat is null
+$$;
+
+-- today's jobs of a team, in the day's order, with coordinates and where the team stands with each
+create or replace function fleet_team_jobs(p_team bigint) returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', i.id, 'code', i.code, 'customer', i.customer_name, 'address', i.address, 'time', i.time_text,
+      'status', i.status, 'coords', inst_coords(i),
+      'arrived_at', (select max(at) from team_events e where e.installation_id = i.id and e.kind = 'arrived'),
+      'left_at', (select max(at) from team_events e where e.installation_id = i.id and e.kind = 'left')) order by i.time_text nulls last, i.id), '[]')
+  from installations i where i.team_id = p_team and i.scheduled_date = cairo_today() and i.status in ('distributed', 'installed')
+$$;
+
+-- Road distance is taken as 1.3 × the straight line, at Cairo's usual 22 km/h.
+create or replace function fleet_eta(d_m double precision) returns jsonb language sql immutable as $$
+  select jsonb_build_object('km', round((d_m * 1.3 / 1000)::numeric, 1), 'min', greatest(1, round(d_m * 1.3 / 1000 / 22 * 60)))
+$$;
+create or replace function fleet_eta_txt(d_m double precision) returns text language sql immutable as $$
+  select 'قدامه ' || (fleet_eta(d_m)->>'km') || ' كم، حوالي ' || (fleet_eta(d_m)->>'min') || ' دقيقة'
+$$;
+-- the first job of the day the team has not reached yet
+create or replace function fleet_next_job(p_team bigint) returns jsonb language sql stable security definer set search_path = public as $$
+  select j from jsonb_array_elements(fleet_team_jobs(p_team)) j where j->>'arrived_at' is null order by (j->>'id')::bigint limit 1
+$$;
+
+create or replace function fleet_last_kind(p_team bigint) returns text language sql stable security definer set search_path = public as $$
+  select kind from team_events where team_id = p_team and (at at time zone 'Africa/Cairo')::date = cairo_today() order by at desc, id desc limit 1
+$$;
+-- when the team last set off (from the warehouse or from a customer) today
+create or replace function fleet_trip_start(p_team bigint) returns timestamptz language sql stable security definer set search_path = public as $$
+  select at from team_events where team_id = p_team and kind in ('left_base', 'left') and (at at time zone 'Africa/Cairo')::date = cairo_today() order by at desc limit 1
+$$;
+-- «3 تركيبات، خرج 9:12، 7 ساعات بره»
+create or replace function fleet_day_txt(p_team bigint) returns text language sql stable security definer set search_path = public as $$
+  select (select count(*) from team_events where team_id = p_team and kind = 'arrived' and (at at time zone 'Africa/Cairo')::date = cairo_today())::text || ' تركيبات'
+    || coalesce((select '، خرج ' || to_char(min(at) at time zone 'Africa/Cairo', 'HH24:MI') || '، ' || round(extract(epoch from (now() - min(at))) / 3600, 1)::text || ' ساعة بره'
+        from team_events where team_id = p_team and kind = 'left_base' and (at at time zone 'Africa/Cairo')::date = cairo_today()), '')
+$$;
+
+-- One position from a phone. Called by the edge function with the team's token; everything else is worked out here.
+create or replace function fleet_ping(p_token text, p_lat double precision, p_lon double precision, p_speed numeric, p_acc numeric, p_batt int, p_at timestamptz)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare t tech_teams; base jsonb; j jsonb; nxt jsonb; d double precision; at_ts timestamptz := coalesce(p_at, now()); near_base boolean; was_near_base boolean;
+begin
+  select * into t from tech_teams where track_token = p_token;
+  if not found then raise exception 'not_found'; end if;
+  if at_ts > now() + interval '5 minutes' or at_ts < now() - interval '1 day' then at_ts := now(); end if;
+  if t.last_at is not null and t.last_at >= at_ts then return jsonb_build_object('ok', true, 'dup', true); end if;
+  if coalesce(p_acc, 0) > 300 then return jsonb_build_object('ok', true, 'skip', 'accuracy'); end if;
+  insert into team_positions (team_id, at, lat, lon, speed, accuracy, battery) values (t.id, at_ts, p_lat, p_lon, p_speed, p_acc, p_batt);
+  base := (select value from settings where key = 'base');
+  -- the warehouse: within 150 m is «there», beyond 500 m is «moved» (the gap stops a parked van from flickering)
+  near_base := base ? 'lat' and geo_m(p_lat, p_lon, (base->>'lat')::double precision, (base->>'lon')::double precision) < 150;
+  was_near_base := base ? 'lat' and t.last_lat is not null and geo_m(t.last_lat, t.last_lon, (base->>'lat')::double precision, (base->>'lon')::double precision) < 500;
+  update tech_teams set last_at = at_ts, last_lat = p_lat, last_lon = p_lon, last_speed = p_speed, last_acc = p_acc, last_batt = p_batt where id = t.id;
+  if base ? 'lat' and t.last_lat is not null then
+    if geo_m(p_lat, p_lon, (base->>'lat')::double precision, (base->>'lon')::double precision) >= 500 and geo_m(t.last_lat, t.last_lon, (base->>'lat')::double precision, (base->>'lon')::double precision) < 500
+       and fleet_last_kind(t.id) is distinct from 'left_base' then
+      -- out of the warehouse: say where it is heading and how far that is
+      nxt := fleet_next_job(t.id);
+      insert into team_events (team_id, at, kind, installation_id, lat, lon) values (t.id, at_ts, 'left_base', (nxt->>'id')::bigint, p_lat, p_lon);
+      perform notify(mgmt_ids(), 'fleet', t.name || ' اتحرك من المخزن ' || to_char(at_ts at time zone 'Africa/Cairo', 'HH24:MI'),
+        case when nxt is null then 'مفيش تركيبة متوزعة له النهارده'
+          else 'رايح لـ ' || (nxt->>'customer') || case when nxt->'coords' is null or nxt->'coords' = 'null'::jsonb then '' else '، ' || fleet_eta_txt(geo_m(p_lat, p_lon, (nxt->'coords'->>'lat')::double precision, (nxt->'coords'->>'lon')::double precision)) end end,
+        'fleet', t.id);
+    elsif near_base and not (geo_m(t.last_lat, t.last_lon, (base->>'lat')::double precision, (base->>'lon')::double precision) < 150) and fleet_last_kind(t.id) in ('left_base', 'left', 'arrived') then
+      insert into team_events (team_id, at, kind, lat, lon) values (t.id, at_ts, 'back_base', p_lat, p_lon);
+      perform notify(mgmt_ids(), 'fleet', t.name || ' رجع المخزن ' || to_char(at_ts at time zone 'Africa/Cairo', 'HH24:MI'), fleet_day_txt(t.id), 'fleet', t.id);
+    end if;
+  end if;
+  -- at a customer (within 150 m), or away from one again (beyond 500 m)
+  for j in select * from jsonb_array_elements(fleet_team_jobs(t.id)) loop
+    if j->'coords' is null or j->'coords' = 'null'::jsonb then continue; end if;
+    d := geo_m(p_lat, p_lon, (j->'coords'->>'lat')::double precision, (j->'coords'->>'lon')::double precision);
+    if d < 150 and (j->>'arrived_at' is null or j->>'left_at' > j->>'arrived_at') then
+      insert into team_events (team_id, at, kind, installation_id, lat, lon) values (t.id, at_ts, 'arrived', (j->>'id')::bigint, p_lat, p_lon);
+      perform notify(mgmt_ids(), 'fleet', t.name || ' وصل عند ' || (j->>'customer') || ' ' || to_char(at_ts at time zone 'Africa/Cairo', 'HH24:MI'),
+        (j->>'code') || case when fleet_trip_start(t.id) is null then '' else '، الطريق خد ' || greatest(1, round(extract(epoch from (at_ts - fleet_trip_start(t.id))) / 60))::text || ' دقيقة' end,
+        'installation', (j->>'id')::bigint);
+    elsif d > 500 and j->>'arrived_at' is not null and (j->>'left_at' is null or j->>'left_at' < j->>'arrived_at') then
+      insert into team_events (team_id, at, kind, installation_id, lat, lon) values (t.id, at_ts, 'left', (j->>'id')::bigint, p_lat, p_lon);
+      nxt := fleet_next_job(t.id);
+      perform notify(mgmt_ids(), 'fleet', t.name || ' اتحرك من عند ' || (j->>'customer') || ' ' || to_char(at_ts at time zone 'Africa/Cairo', 'HH24:MI'),
+        'قعد ' || greatest(1, round(extract(epoch from (at_ts - (j->>'arrived_at')::timestamptz)) / 60))::text || ' دقيقة' ||
+        case when nxt is null then '، خلّص تركيبات النهارده' else '، رايح لـ ' || (nxt->>'customer') ||
+          case when nxt->'coords' is null or nxt->'coords' = 'null'::jsonb then '' else '، ' || fleet_eta_txt(geo_m(p_lat, p_lon, (nxt->'coords'->>'lat')::double precision, (nxt->'coords'->>'lon')::double precision)) end end,
+        'installation', (j->>'id')::bigint);
+    end if;
+  end loop;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- What management sees: every team, where it is, what it is on, how far and when.
+create or replace function fleet_now() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('manage'); base jsonb := (select value from settings where key = 'base');
+begin
+  return jsonb_build_object(
+    'base', base,
+    'teams', (select coalesce(jsonb_agg(x order by (x->>'linked')::boolean desc, x->>'name'), '[]') from (
+      select jsonb_build_object('id', t.id, 'name', t.name, 'linked', t.track_token is not null,
+        'at', t.last_at, 'lat', t.last_lat, 'lon', t.last_lon, 'speed', t.last_speed, 'battery', t.last_batt,
+        'age_min', case when t.last_at is null then null else round(extract(epoch from (now() - t.last_at)) / 60) end,
+        'at_base', base ? 'lat' and t.last_lat is not null and geo_m(t.last_lat, t.last_lon, (base->>'lat')::double precision, (base->>'lon')::double precision) < 300,
+        'jobs', fleet_team_jobs(t.id),
+        'next', (select case when n is null then null else n || jsonb_build_object('eta', case when t.last_lat is null or n->'coords' is null or n->'coords' = 'null'::jsonb then null
+            else fleet_eta(geo_m(t.last_lat, t.last_lon, (n->'coords'->>'lat')::double precision, (n->'coords'->>'lon')::double precision)) end) end from fleet_next_job(t.id) n),
+        'trip_start', fleet_trip_start(t.id), 'last_kind', fleet_last_kind(t.id),
+        'at_job', (select installation_id from team_events e where e.team_id = t.id and e.kind = 'arrived' and (e.at at time zone 'Africa/Cairo')::date = cairo_today()
+          and not exists (select 1 from team_events x where x.team_id = t.id and x.kind = 'left' and x.installation_id = e.installation_id and x.at > e.at) order by e.at desc limit 1),
+        'events', (select coalesce(jsonb_agg(jsonb_build_object('kind', e.kind, 'at', e.at, 'job', e.installation_id,
+            'customer', (select customer_name from installations where id = e.installation_id)) order by e.at), '[]')
+          from team_events e where e.team_id = t.id and (e.at at time zone 'Africa/Cairo')::date = cairo_today())) x
+      from tech_teams t)));
+end $$;
+
+-- A day of one team: its events and a thinned trail for the map.
+create or replace function fleet_day(p_team bigint, p_day date) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('manage');
+begin
+  return jsonb_build_object(
+    'events', (select coalesce(jsonb_agg(jsonb_build_object('kind', e.kind, 'at', e.at, 'job', e.installation_id, 'lat', e.lat, 'lon', e.lon,
+        'customer', (select customer_name from installations where id = e.installation_id)) order by e.at), '[]')
+      from team_events e where e.team_id = p_team and (e.at at time zone 'Africa/Cairo')::date = p_day),
+    'trail', (select coalesce(jsonb_agg(jsonb_build_array(p.lat, p.lon, p.at) order by p.at), '[]')
+      from (select *, row_number() over (order by at) rn from team_positions where team_id = p_team and (at at time zone 'Africa/Cairo')::date = p_day) p
+      where p.rn % 2 = 1));
+end $$;
+
+-- The link Ibrahim puts in the phone's Traccar Client: made once per team, shown again any time.
+create or replace function team_track_setup(p_id bigint, p_reset boolean default false) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('techs'); t tech_teams;
+begin
+  update tech_teams set track_token = case when p_reset or track_token is null then 'T' || p_id::text || '-' || upper(substr(new_token(), 1, 8)) else track_token end
+    where id = p_id returning * into t;
+  if not found then raise exception 'not_found'; end if;
+  return jsonb_build_object('id', t.id, 'name', t.name, 'token', t.track_token, 'linked_at', t.last_at);
+end $$;
+
+-- The owner stands in the warehouse once and taps «ده المخزن»: from then on leaving and coming back are noticed.
+create or replace function base_set(p_lat double precision, p_lon double precision, p_name text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('techs');
+begin
+  insert into settings (key, value, updated_by) values ('base', jsonb_build_object('lat', p_lat, 'lon', p_lon, 'name', coalesce(nullif(trim(p_name), ''), 'المخزن')), u.id)
+    on conflict (key) do update set value = excluded.value, updated_by = u.id, updated_at = now();
+  return jsonb_build_object('ok', true);
+end $$;
+
+
 -- ===== 40_first_setup.sql =====
 -- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
 -- Before running: put the email Mana will sign up with in place of OWNER_EMAIL. The first sign-up with
@@ -4664,7 +4858,7 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'fleet_now()', 'fleet_day(bigint, date)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop

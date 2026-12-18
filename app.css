@@ -744,3 +744,35 @@ button.kv { color: inherit; text-align: start; }
 
 .day-h.late { color: var(--red); }
 .day-div { margin: 26px 4px 2px; padding-top: 14px; border-top: 1px dashed var(--line); color: var(--text3); font-size: 12.5px; font-weight: 600; }
+
+/* ── the vans ── */
+.fl-map { height: 46vh; min-height: 280px; border-radius: var(--r-lg); overflow: hidden; border: 1px solid var(--line); background: #0A1230; }
+.fl-map .leaflet-container { background: #0A1230; font-family: inherit; }
+.fl-map .leaflet-control-attribution { background: rgba(4, 12, 40, .6); color: var(--text3); font-size: 9px; }
+.fl-ic { background: none; border: 0; }
+.fl-van { position: relative; display: flex; align-items: center; gap: 6px; direction: rtl; }
+.fl-van i { width: 30px; height: 30px; border-radius: 50%; background: var(--blue); border: 3px solid #fff; box-shadow: 0 6px 16px rgba(0, 0, 0, .5); display: block; flex: none; }
+.fl-van.job i { background: var(--green); } .fl-van.base i { background: #8C97B0; } .fl-van.stop i { background: var(--amber); } .fl-van.off i { background: #555f7a; }
+.fl-van.move i::after { content: ''; position: absolute; inset: -8px auto auto -8px; width: 46px; height: 46px; border-radius: 50%; border: 2px solid var(--blue); animation: flping 1.6s ease-out infinite; }
+@keyframes flping { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.4); opacity: 0; } }
+.fl-van b, .fl-base b, .fl-job b { background: rgba(4, 12, 40, .85); color: #fff; font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 99px; white-space: nowrap; border: 1px solid rgba(200, 216, 255, .2); }
+.fl-base { display: flex; align-items: center; gap: 6px; direction: rtl; } .fl-base i { width: 26px; height: 26px; border-radius: 8px; background: #fff; display: block; flex: none; box-shadow: 0 4px 12px rgba(0, 0, 0, .5); }
+.fl-job { display: flex; align-items: center; gap: 6px; direction: rtl; } .fl-job i { width: 18px; height: 18px; border-radius: 50%; background: var(--amber); border: 2px solid #fff; display: block; flex: none; }
+.fl-job.done i { background: var(--green); } .fl-job b { font-weight: 500; }
+.fl-card { padding: 0; overflow: hidden; }
+.fl-card.on { border-color: rgba(140, 180, 255, .45); }
+.fl-head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px; text-align: start; }
+.fl-head .end { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; color: var(--text3); font-size: 12px; }
+.fl-head .end .neg { color: var(--red); }
+.fl-dot { width: 12px; height: 12px; border-radius: 50%; flex: none; background: var(--blue); box-shadow: 0 0 0 4px rgba(22, 101, 235, .18); }
+.fl-dot.job { background: var(--green); box-shadow: 0 0 0 4px rgba(60, 200, 130, .18); } .fl-dot.stop { background: var(--amber); box-shadow: 0 0 0 4px rgba(240, 182, 74, .18); }
+.fl-dot.base { background: #8C97B0; box-shadow: none; } .fl-dot.off { background: #555f7a; box-shadow: none; }
+.fl-body { padding: 0 14px 14px; border-top: 1px solid var(--line); }
+.fl-tl { display: flex; flex-direction: column; gap: 8px; padding: 12px 0 4px; }
+.fl-ev { display: flex; align-items: center; gap: 10px; font-size: 13.5px; }
+.fl-t { color: var(--text3); font-size: 12px; min-width: 52px; font-variant-numeric: tabular-nums; }
+.fl-k { width: 9px; height: 9px; border-radius: 50%; background: var(--blue); flex: none; } .fl-k.arrived { background: var(--green); } .fl-k.back_base { background: #8C97B0; }
+.fl-jobs { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.fl-jobs .fl-job { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 12px; background: var(--glass); color: var(--text); font-size: 13.5px; text-decoration: none; direction: inherit; }
+.fl-jobs .fl-job .n { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: rgba(140, 170, 255, .14); color: var(--ice); flex: none; }
+.fl-jobs .fl-job small { color: var(--text3); }
