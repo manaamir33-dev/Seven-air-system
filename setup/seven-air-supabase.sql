@@ -4812,6 +4812,61 @@ begin
 end $$;
 
 
+-- ===== 32_invoices.sql =====
+-- Invoices for the customer, once an installation is fully collected. Each installation gets one invoice with one
+-- number; what is printed on it is kept exactly as issued (data), so the same PDF comes out every time it is opened.
+-- Reissuing after a correction keeps the number and records who changed it.
+create table invoices (
+  id bigint generated always as identity primary key,
+  number text generated always as ('INV-' || lpad(id::text, 5, '0')) stored,
+  installation_id bigint not null unique references installations(id),
+  data jsonb not null,
+  issued_by uuid not null references app_users(id),
+  issued_at timestamptz not null default now(),
+  revised_by uuid references app_users(id),
+  revised_at timestamptz
+);
+alter table invoices enable row level security;
+revoke all on invoices from anon, authenticated;
+
+-- What the invoice screen needs beyond the job itself: the issued invoice if there is one, the warranty and the company.
+create or replace function invoice_get(p_id bigint) returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('manage'); i installations; v invoices; w warranties;
+begin
+  select * into i from installations where id = p_id;
+  if not found then raise exception 'not_found'; end if;
+  select * into v from invoices where installation_id = p_id;
+  select * into w from warranties where installation_id = p_id;
+  return jsonb_build_object(
+    'collected', i.collected_at is not null,
+    'invoice', case when v.id is null then null else jsonb_build_object('number', v.number, 'data', v.data, 'issued_at', v.issued_at,
+      'issued_by', (select name from app_users where id = v.issued_by), 'revised_at', v.revised_at) end,
+    'warranty', case when w.id is null then null else jsonb_build_object('starts_on', w.starts_on, 'ends_on', w.ends_on, 'token', w.token,
+      'years', extract(year from age(w.ends_on, w.starts_on))::int) end,
+    'warranty_years', coalesce((select (value->>'years')::int from settings where key = 'warranty'), 3),
+    'company', coalesce((select value from settings where key = 'company'), '{}'));
+end $$;
+
+-- Issue (or reissue) the invoice: only for a fully collected installation, by management.
+create or replace function invoice_issue(p_id bigint, p_data jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); i installations; v invoices;
+begin
+  select * into i from installations where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if i.collected_at is null then raise exception 'collection_first'; end if;
+  if p_data is null or jsonb_typeof(p_data) <> 'object' or coalesce(trim(p_data->>'customer'), '') = '' then raise exception 'bad_state'; end if;
+  select * into v from invoices where installation_id = p_id for update;
+  if v.id is null then
+    insert into invoices (installation_id, data, issued_by) values (p_id, p_data, u.id) returning * into v;
+    perform log_event(p_id, 'invoice_issued', jsonb_build_object('number', v.number));
+  else
+    update invoices set data = p_data, revised_by = u.id, revised_at = now() where id = v.id returning * into v;
+    perform log_event(p_id, 'invoice_revised', jsonb_build_object('number', v.number));
+  end if;
+  return jsonb_build_object('ok', true, 'number', v.number, 'issued_at', v.issued_at, 'revised_at', v.revised_at);
+end $$;
+
+
 -- ===== 40_first_setup.sql =====
 -- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
 -- Before running: put the email Mana will sign up with in place of OWNER_EMAIL. The first sign-up with
@@ -4878,7 +4933,7 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'invoice_issue(bigint, jsonb)', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop

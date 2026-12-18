@@ -781,3 +781,10 @@ button.kv { color: inherit; text-align: start; }
 .fl-jobs .fl-job { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 12px; background: var(--glass); color: var(--text); font-size: 13.5px; text-decoration: none; direction: inherit; }
 .fl-jobs .fl-job .n { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: rgba(140, 170, 255, .14); color: var(--ice); flex: none; }
 .fl-jobs .fl-job small { color: var(--text3); }
+
+/* the invoice: a picture of the page while reviewing, and one row per item */
+.inv-pic { border-radius: 12px; overflow: hidden; border: 1px solid var(--line); margin-bottom: 16px; background: #fff; box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
+.inv-pic img { display: block; width: 100%; height: auto; }
+.inv-row { display: grid; grid-template-columns: 1fr 64px 40px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.inv-row .qty { text-align: center; }
+.inv-row .round { width: 40px; height: 40px; }
