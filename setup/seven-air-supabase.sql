@@ -950,7 +950,7 @@ begin
 end $$;
 
 create or replace function installation_save(p_id bigint, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
-declare u app_users := must('sell'); i installations; new_id bigint; eng bigint;
+declare u app_users := must('sell'); i installations; new_id bigint; eng bigint; money jsonb; pend boolean := false;
 begin
   if coalesce(trim(p->>'customer_name'), '') = '' or coalesce(trim(p->>'customer_phone'), '') = '' then raise exception 'customer_required'; end if;
   if (p->>'scheduled_date') is null then raise exception 'date_required'; end if;
@@ -988,6 +988,17 @@ begin
   select * into i from installations where id = p_id for update;
   if not found or not (can(u, 'manage') or (i.sales_id is not distinct from u.id and i.status in ('new', 'seen'))) then raise exception 'not_allowed:edit' using errcode = '42501'; end if;
   if i.collected_at is not null then raise exception 'locked_after_collection'; end if;
+  -- a partner other than Mana: the rest saves now; the price, the devices and the items wait for Mana's yes
+  if can(u, 'manage') and not can(u, 'owner') then
+    money := jsonb_build_object('total_price', (p->>'total_price')::numeric, 'devices_count', coalesce((p->>'devices_count')::int, 1), 'details', p->>'details',
+      'region', coalesce(p->>'region', 'inside'), 'transport_amount', case when p->>'region' = 'outside' then coalesce((p->>'transport_amount')::numeric, 0) else 0 end);
+    if (money->>'total_price')::numeric is distinct from i.total_price or (money->>'devices_count')::int is distinct from i.devices_count
+        or (money->>'details') is distinct from i.details or (money->>'transport_amount')::numeric is distinct from i.transport_amount then
+      perform change_request('job_money', p_id, money);
+      pend := true;
+      p := p || jsonb_build_object('total_price', i.total_price, 'devices_count', i.devices_count, 'details', i.details, 'region', i.region, 'transport_amount', i.transport_amount);
+    end if;
+  end if;
   update installations set scheduled_date = (p->>'scheduled_date')::date, time_text = p->>'time_text', customer_name = trim(p->>'customer_name'),
     customer_phone = trim(p->>'customer_phone'), address = p->>'address', location_url = nullif(trim(p->>'location_url'), ''), details = p->>'details',
     devices_count = coalesce((p->>'devices_count')::int, 1), total_price = (p->>'total_price')::numeric, region = coalesce(p->>'region', 'inside'),
@@ -997,7 +1008,7 @@ begin
     engineer_id = case when can(u, 'manage') then eng else engineer_id end, updated_at = now()
   where id = p_id;
   perform log_event(p_id, 'edited', jsonb_build_object('before', to_jsonb(i) - 'code'));
-  return jsonb_build_object('id', p_id, 'code', i.code);
+  return jsonb_build_object('id', p_id, 'code', i.code, 'pending', pend);
 end $$;
 
 create or replace function installation_status(p_id bigint, p_status text, p_note text default null, p_date date default null, p_time text default null) returns jsonb
@@ -1222,28 +1233,30 @@ begin
 end $$;
 
 -- Extras found after a job was fully collected (more duct, another reducer): the customer paid them at handover, to whoever
--- received. Only the owner adds them: the price and what was paid grow together, so the job stays closed and the invoice comes out right.
+-- received. The price and what was paid grow together, so the job stays closed and the invoice comes out right.
+-- Mana adds them at once; the other partners send them to him (change_request in 34_approvals.sql).
 create or replace function collection_extra(p_id bigint, p_amount numeric, p_what text, p_account bigint) returns jsonb language plpgsql security definer set search_path = public as $$
-declare u app_users := must('owner'); i installations; a cash_accounts; cid bigint; what text := trim(coalesce(p_what, ''));
+declare r jsonb;
+begin
+  r := change_request('collection_extra', p_id, jsonb_build_object('amount', p_amount, 'what', trim(coalesce(p_what, '')), 'account', p_account));
+  return r || jsonb_build_object('money', inst_money(p_id));
+end $$;
+
+-- the extras themselves, once Mana has said yes (checked by change_check first)
+create or replace function collection_extra_do(p_id bigint, p_amount numeric, p_what text, p_account bigint, p_by uuid) returns void language plpgsql security definer set search_path = public as $$
+declare i installations; a cash_accounts; cid bigint; what text := trim(coalesce(p_what, ''));
 begin
   select * into i from installations where id = p_id for update;
-  if not found then raise exception 'not_found'; end if;
-  if i.status = 'cancelled' or i.off_system then raise exception 'bad_state'; end if;
-  if i.collected_at is null then raise exception 'collection_first'; end if;
-  if p_amount is null or p_amount <= 0 then raise exception 'amount_required'; end if;
-  if what = '' then raise exception 'reason_required'; end if;
-  select * into a from cash_accounts where id = p_account and active and kind = 'operating';
-  if not found then raise exception 'bad_account'; end if;
+  select * into a from cash_accounts where id = p_account;
   update installations set total_price = total_price + p_amount where id = p_id;
-  insert into collections (installation_id, kind, amount, account_id, reference, by_user) values (p_id, 'extra', p_amount, p_account, what, u.id) returning id into cid;
-  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (p_account, p_amount, 'collection', 'collection', cid, i.code, u.id);
+  insert into collections (installation_id, kind, amount, account_id, reference, by_user) values (p_id, 'extra', p_amount, p_account, what, p_by) returning id into cid;
+  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (p_account, p_amount, 'collection', 'collection', cid, i.code, p_by);
   -- the engineer's points follow the new amount while his month is still open
   update loyalty_entries e set base_amount = e.base_amount + p_amount from loyalty_cycles c where e.installation_id = p_id and c.id = e.cycle_id and c.closed_at is null;
   perform log_event(p_id, 'collection_extra', jsonb_build_object('amount', p_amount, 'what', what, 'account', a.label));
-  perform notify(array_remove(mgmt_ids() || a.holder_id, u.id), 'collection', 'زيادات ' || money_txt(p_amount) || ' جنيه على ' || i.code,
+  perform notify(array_remove(mgmt_ids() || a.holder_id, (me()).id), 'collection', 'زيادات ' || money_txt(p_amount) || ' جنيه على ' || i.code,
     i.customer_name || '، ' || what || '، في ' || a.label, 'installation', p_id);
   perform notify(array[i.sales_id], 'target_up', 'زيادات على ' || i.code, 'زاد تارجتك المحقق ' || money_txt(p_amount) || ' جنيه', 'installation', p_id);
-  return jsonb_build_object('ok', true, 'money', inst_money(p_id));
 end $$;
 
 -- ───────────── Seven Care ─────────────
@@ -4005,7 +4018,7 @@ begin
 end $$;
 
 create or replace function owner_delete(p_kind text, p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
-declare u app_users := must('owner'); who uuid; tickets bigint[];
+declare u app_users := must('owner'); who uuid; tickets bigint[]; cid bigint;
 begin
   perform set_config('seven.owner_delete', 'on', true);
   if p_kind = 'installation' then
@@ -4039,6 +4052,11 @@ begin
     delete from quotes where customer_id = p_id;
     delete from customers where id = p_id;
     perform crm_block_check(who);
+  elsif p_kind = 'call' then                -- one call; the customer's card keeps where it stands
+    select customer_id into cid from calls where id = p_id;
+    if cid is null then raise exception 'not_found'; end if;
+    delete from calls where id = p_id;
+    update customers set last_call_at = (select max(started_at) from calls where customer_id = cid) where id = cid;
   elsif p_kind = 'announcement' then
     if not exists (select 1 from announcements where id = p_id) then raise exception 'not_found'; end if;
     delete from notifications where ref_type = 'announce' and ref_id = p_id;
@@ -4549,10 +4567,12 @@ begin
   end loop;
 end $$;
 
--- The job's description: management can add to it or correct it at any time, even after collection.
+-- The job's description: Mana can add to it or correct it at any time, even after collection; the other partners ask him.
 create or replace function installation_details_set(p_id bigint, p_details text, p_devices int) returns jsonb language plpgsql security definer set search_path = public as $$
 declare u app_users := must('manage'); i installations;
 begin
+  -- the other partners' changes wait for Mana (34_approvals.sql)
+  if not can(u, 'owner') then return change_request('details', p_id, jsonb_build_object('details', trim(coalesce(p_details, '')), 'devices_count', p_devices)); end if;
   select * into i from installations where id = p_id for update;
   if not found then raise exception 'not_found'; end if;
   if coalesce(trim(p_details), '') = '' then raise exception 'details_required'; end if;
@@ -5340,7 +5360,7 @@ begin
     'company', coalesce((select value from settings where key = 'company'), '{}'));
 end $$;
 
--- Issue (or reissue) the invoice: only for a fully collected installation, by management.
+-- Issue (or reissue) the invoice: only for a fully collected installation, by management; a reissue by anyone but Mana waits for him.
 create or replace function invoice_issue(p_id bigint, p_data jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
 declare u app_users := must('manage'); i installations; v invoices;
 begin
@@ -5349,6 +5369,10 @@ begin
   if i.collected_at is null then raise exception 'collection_first'; end if;
   if p_data is null or jsonb_typeof(p_data) <> 'object' or coalesce(trim(p_data->>'customer'), '') = '' then raise exception 'bad_state'; end if;
   select * into v from invoices where installation_id = p_id for update;
+  -- revising an issued invoice: Mana at once, the other partners by request (34_approvals.sql)
+  if v.id is not null and not can(u, 'owner') then
+    return change_request('invoice', p_id, jsonb_build_object('data', p_data)) || jsonb_build_object('number', v.number, 'issued_at', v.issued_at);
+  end if;
   if v.id is null then
     insert into invoices (installation_id, data, issued_by) values (p_id, p_data, u.id) returning * into v;
     perform log_event(p_id, 'invoice_issued', jsonb_build_object('number', v.number));
@@ -5635,6 +5659,244 @@ begin
 end $$;
 
 
+-- ===== 34_approvals.sql =====
+-- ───────────── changes that wait for Mana ─────────────
+-- Any of the four partners can change a job's price, devices and items, add extras to a collected job, delete a job, a quote,
+-- a customer or a call, revise an issued invoice, and add or remove a salesperson's task. Mana's own change applies at once;
+-- anyone else's becomes a request that waits for him, and nothing changes until he says yes. The everyday work (collecting,
+-- teams, comments, calls, a first invoice) stays as it is.
+
+create table if not exists change_requests (
+  id bigint generated always as identity primary key,
+  kind text not null check (kind in ('job_money', 'details', 'collection_extra', 'delete', 'invoice', 'task_add', 'task_remove')),
+  ref_id bigint,
+  payload jsonb not null default '{}',
+  summary text not null,                      -- what it is, in words, for Mana's list
+  reason text,
+  by_user uuid not null references app_users(id),
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  decided_by uuid references app_users(id),
+  decided_at timestamptz,
+  at timestamptz not null default now()
+);
+create index if not exists change_requests_open on change_requests (status, at);
+
+-- The salespeople's tasks live with the coaching pages; the partners can now add their own too.
+create table if not exists mgr_rep_tasks (
+  id bigserial primary key,
+  rep_id uuid not null references app_users(id),
+  meeting_id bigint,
+  source text not null default 'meeting',
+  title text not null,
+  detail text,
+  due date not null,
+  status text not null default 'open' check (status in ('open', 'done')),
+  done_note text,
+  done_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists mgr_rep_tasks_rep on mgr_rep_tasks (rep_id, status);
+alter table mgr_rep_tasks drop constraint if exists mgr_rep_tasks_source_check;
+alter table mgr_rep_tasks add constraint mgr_rep_tasks_source_check check (source in ('meeting', 'chat', 'coach', 'manager'));
+
+-- Is the change still possible, and how does it read? Raises the same errors the change itself would.
+create or replace function change_check(p_kind text, p_ref bigint, p jsonb) returns text language plpgsql stable security definer set search_path = public as $$
+declare i installations; a cash_accounts; amt numeric; nm text; s text; k record;
+begin
+  if p_kind in ('job_money', 'details', 'collection_extra', 'invoice') then
+    select * into i from installations where id = p_ref;
+    if not found then raise exception 'not_found'; end if;
+    if i.status = 'cancelled' then raise exception 'bad_state'; end if;
+    nm := i.code || ' — ' || coalesce(i.customer_name, '');
+  end if;
+  if p_kind = 'job_money' then
+    if i.collected_at is not null then raise exception 'locked_after_collection'; end if;
+    s := concat_ws('، ',
+      case when nullif(p->>'total_price', '')::numeric is distinct from i.total_price then 'السعر ' || money_txt(i.total_price) || ' ← ' || money_txt(nullif(p->>'total_price', '')::numeric) end,
+      case when nullif(p->>'devices_count', '')::int is distinct from i.devices_count then 'الأجهزة ' || i.devices_count || ' ← ' || (p->>'devices_count') end,
+      case when (p->>'details') is distinct from i.details then 'الأصناف' end,
+      case when nullif(p->>'transport_amount', '')::numeric is distinct from i.transport_amount then 'الانتقالات ' || money_txt(i.transport_amount) || ' ← ' || money_txt(nullif(p->>'transport_amount', '')::numeric) end);
+    if coalesce(s, '') = '' then raise exception 'nothing_changed'; end if;
+    return 'تعديل ' || nm || ': ' || s;
+  elsif p_kind = 'details' then
+    if coalesce(trim(p->>'details'), '') = '' then raise exception 'details_required'; end if;
+    return 'تعديل الأجهزة والأصناف في ' || nm;
+  elsif p_kind = 'collection_extra' then
+    if i.off_system then raise exception 'bad_state'; end if;
+    if i.collected_at is null then raise exception 'collection_first'; end if;
+    amt := nullif(p->>'amount', '')::numeric;
+    if amt is null or amt <= 0 then raise exception 'amount_required'; end if;
+    if coalesce(trim(p->>'what'), '') = '' then raise exception 'reason_required'; end if;
+    select * into a from cash_accounts where id = nullif(p->>'account', '')::bigint and active and kind = 'operating';
+    if not found then raise exception 'bad_account'; end if;
+    return 'زيادات ' || money_txt(amt) || ' جنيه على ' || nm || '، ' || trim(p->>'what') || '، في ' || a.label;
+  elsif p_kind = 'invoice' then
+    if not exists (select 1 from invoices where installation_id = p_ref) then raise exception 'not_found'; end if;
+    if p->'data' is null or jsonb_typeof(p->'data') <> 'object' or coalesce(trim(p->'data'->>'customer'), '') = '' then raise exception 'bad_state'; end if;
+    return 'تعديل الفاتورة ' || (select number from invoices where installation_id = p_ref) || ' — ' || nm;
+  elsif p_kind = 'delete' then
+    if p->>'what' = 'installation' then
+      select * into i from installations where id = p_ref;
+      if not found then raise exception 'not_found'; end if;
+      if exists (select 1 from collections where installation_id = p_ref) or exists (select 1 from loyalty_entries where installation_id = p_ref) then raise exception 'has_money'; end if;
+      return 'مسح التركيبة ' || i.code || ' — ' || coalesce(i.customer_name, '');
+    elsif p->>'what' = 'quote' then
+      select q.code, coalesce(q.customer_name, q.customer_phone, '') who, s2.name sales into k from quotes q join app_users s2 on s2.id = q.sales_id where q.id = p_ref;
+      if not found then raise exception 'not_found'; end if;
+      return 'مسح الكوتيشن ' || k.code || ' — ' || k.who || ' (' || k.sales || ')';
+    elsif p->>'what' = 'customer' then
+      select coalesce(c.name, c.phone) who, s2.name sales into k from customers c join app_users s2 on s2.id = c.sales_id where c.id = p_ref;
+      if not found then raise exception 'not_found'; end if;
+      return 'مسح العميل ' || k.who || ' بكل مكالماته وكوتيشناته (' || k.sales || ')';
+    elsif p->>'what' = 'call' then
+      select coalesce(c.name, c.phone) who, b.name by_name, x.started_at into k from calls x join customers c on c.id = x.customer_id join app_users b on b.id = x.sales_id where x.id = p_ref;
+      if not found then raise exception 'not_found'; end if;
+      return 'مسح مكالمة ' || k.by_name || ' مع ' || k.who || ' يوم ' || to_char(k.started_at at time zone 'Africa/Cairo', 'DD/MM HH24:MI');
+    end if;
+    raise exception 'bad_state';
+  elsif p_kind = 'task_add' then
+    select name into nm from app_users where id = nullif(p->>'rep', '')::uuid and role = 'sales' and active;
+    if nm is null then raise exception 'not_found'; end if;
+    if coalesce(trim(p->>'title'), '') = '' then raise exception 'name_required'; end if;
+    if nullif(p->>'due', '')::date is null then raise exception 'date_required'; end if;
+    return 'تاسك جديد لـ ' || nm || ': ' || trim(p->>'title') || ' (لحد ' || to_char((p->>'due')::date, 'DD/MM') || ')';
+  elsif p_kind = 'task_remove' then
+    select t.title, a2.name rep into k from mgr_rep_tasks t join app_users a2 on a2.id = t.rep_id where t.id = p_ref;
+    if not found then raise exception 'not_found'; end if;
+    return 'شيل تاسك ' || k.rep || ': ' || k.title;
+  end if;
+  raise exception 'bad_state';
+end $$;
+
+-- Carry the change out, as Mana. Called for his own changes at once, and for anyone else's when he says yes.
+create or replace function change_apply(r change_requests) returns void language plpgsql security definer set search_path = public as $$
+declare i installations; p jsonb := r.payload;
+begin
+  perform change_check(r.kind, r.ref_id, p);      -- still possible now?
+  if r.kind = 'job_money' then
+    select * into i from installations where id = r.ref_id for update;
+    update installations set total_price = coalesce(nullif(p->>'total_price', '')::numeric, total_price),
+      devices_count = coalesce(nullif(p->>'devices_count', '')::int, devices_count),
+      details = case when p ? 'details' then p->>'details' else details end,
+      region = coalesce(nullif(p->>'region', ''), region),
+      transport_amount = coalesce(nullif(p->>'transport_amount', '')::numeric, transport_amount), updated_at = now()
+    where id = r.ref_id;
+    perform log_event(r.ref_id, 'edited', jsonb_build_object('before', to_jsonb(i) - 'code', 'request', r.id));
+    perform finalize_collection(r.ref_id);
+  elsif r.kind = 'details' then
+    select * into i from installations where id = r.ref_id for update;
+    update installations set details = trim(p->>'details'), devices_count = greatest(coalesce(nullif(p->>'devices_count', '')::int, devices_count), 0), updated_at = now() where id = r.ref_id;
+    perform log_event(r.ref_id, 'details_set', jsonb_build_object('before', i.details, 'devices_before', i.devices_count, 'request', r.id));
+  elsif r.kind = 'collection_extra' then
+    perform collection_extra_do(r.ref_id, (p->>'amount')::numeric, trim(p->>'what'), (p->>'account')::bigint, r.by_user);
+  elsif r.kind = 'delete' then
+    perform owner_delete(p->>'what', r.ref_id);
+  elsif r.kind = 'invoice' then
+    update invoices set data = p->'data', revised_by = r.by_user, revised_at = now() where installation_id = r.ref_id;
+    perform log_event(r.ref_id, 'invoice_revised', jsonb_build_object('number', (select number from invoices where installation_id = r.ref_id), 'request', r.id));
+  elsif r.kind = 'task_add' then
+    insert into mgr_rep_tasks (rep_id, source, title, detail, due)
+    values ((p->>'rep')::uuid, 'manager', trim(p->>'title'), nullif(trim(coalesce(p->>'detail', '')), ''), (p->>'due')::date);
+    perform notify(array[(p->>'rep')::uuid], 'task', 'تاسك جديد: ' || trim(p->>'title'), 'لحد ' || to_char((p->>'due')::date, 'DD/MM'), 'daily', null);
+  elsif r.kind = 'task_remove' then
+    perform set_config('seven.owner_delete', 'on', true);
+    delete from mgr_rep_tasks where id = r.ref_id;
+  end if;
+end $$;
+
+-- Mana: done now. Anyone else: a request that waits for him.
+create or replace function change_request(p_kind text, p_ref bigint, p jsonb, p_reason text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); s text; r change_requests; why text := nullif(trim(coalesce(p_reason, '')), '');
+begin
+  s := change_check(p_kind, p_ref, coalesce(p, '{}'));
+  if can(u, 'owner') then
+    insert into change_requests (kind, ref_id, payload, summary, reason, by_user, status, decided_by, decided_at)
+    values (p_kind, p_ref, coalesce(p, '{}'), s, why, u.id, 'approved', u.id, now()) returning * into r;
+    perform change_apply(r);
+    return jsonb_build_object('ok', true, 'applied', true, 'id', r.id);
+  end if;
+  if p_kind <> 'task_add' and exists (select 1 from change_requests where kind = p_kind and ref_id is not distinct from p_ref and status = 'pending') then
+    raise exception 'already_pending';
+  end if;
+  insert into change_requests (kind, ref_id, payload, summary, reason, by_user) values (p_kind, p_ref, coalesce(p, '{}'), s, why, u.id) returning * into r;
+  perform notify(key_ids(array['owner']), 'approval', 'طلب موافقة من ' || u.name, s || coalesce(' — ' || why, ''), 'approvals', r.id);
+  return jsonb_build_object('ok', true, 'pending', true, 'id', r.id);
+end $$;
+
+create or replace function change_decide(p_id bigint, p_ok boolean) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); r change_requests;
+begin
+  select * into r from change_requests where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if r.status <> 'pending' then raise exception 'already_decided'; end if;
+  if p_ok then perform change_apply(r); end if;
+  update change_requests set status = case when p_ok then 'approved' else 'rejected' end, decided_by = u.id, decided_at = now() where id = p_id;
+  perform notify(array[r.by_user], 'approval_done', case when p_ok then 'مانا وافق: ' else 'مانا رفض: ' end || r.summary, coalesce(r.reason, ''),
+    case when p_ok and r.kind in ('job_money', 'details', 'collection_extra', 'invoice') then 'installation' else 'approvals' end,
+    case when p_ok and r.kind in ('job_money', 'details', 'collection_extra', 'invoice') then r.ref_id else r.id end);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Mana sees every request; a partner sees his own.
+create or replace function change_requests_list(p_status text default 'pending') returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('manage');
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('id', r.id, 'kind', r.kind, 'summary', r.summary, 'reason', r.reason, 'by', b.name, 'at', r.at,
+      'status', r.status, 'decided_by', d.name, 'decided_at', r.decided_at, 'ref_id', r.ref_id, 'what', r.payload->>'what', 'mine', r.by_user = u.id) order by r.at desc)
+    from (select * from change_requests c where (can(u, 'owner') or c.by_user = u.id)
+            and (p_status = 'all' or c.status = p_status or (p_status = 'done' and c.status <> 'pending')) order by c.at desc limit 100) r
+    join app_users b on b.id = r.by_user left join app_users d on d.id = r.decided_by), '[]');
+end $$;
+
+create or replace function approvals_count() returns int language sql stable security definer set search_path = public as $$
+  select case when can(me(), 'owner') then (select count(*)::int from change_requests where status = 'pending')
+    when can(me(), 'manage') then (select count(*)::int from change_requests where status = 'pending' and by_user = (me()).id) else 0 end
+$$;
+
+-- Deleting: Mana at once, the other partners by request.
+create or replace function manager_delete(p_what text, p_id bigint, p_reason text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  if p_what not in ('installation', 'quote', 'customer', 'call') then raise exception 'bad_state'; end if;
+  return change_request('delete', p_id, jsonb_build_object('what', p_what), p_reason);
+end $$;
+
+-- ───────────── the salespeople's tasks, for the partners ─────────────
+create or replace function rep_tasks_admin() returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare u app_users := must('manage');
+begin
+  return jsonb_build_object('owner', can(u, 'owner'),
+    'reps', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name,
+        'tasks', coalesce((select jsonb_agg(jsonb_build_object('id', k.id, 'title', k.title, 'detail', k.detail, 'due', k.due, 'status', k.status,
+            'late', k.status = 'open' and k.due < cairo_today(), 'source', k.source, 'note', k.done_note,
+            'pending_remove', exists (select 1 from change_requests r where r.kind = 'task_remove' and r.ref_id = k.id and r.status = 'pending'))
+            order by k.status desc, k.due, k.id)
+          from mgr_rep_tasks k where k.rep_id = a.id and (k.status = 'open' or k.done_at > now() - interval '7 days')), '[]'),
+        'waiting', coalesce((select jsonb_agg(jsonb_build_object('id', r.id, 'title', r.payload->>'title', 'due', r.payload->>'due', 'by', b.name) order by r.at)
+          from change_requests r join app_users b on b.id = r.by_user where r.kind = 'task_add' and r.status = 'pending' and r.payload->>'rep' = a.id::text), '[]'))
+        order by a.name), '[]')
+      from app_users a where a.role = 'sales' and a.active));
+end $$;
+
+create or replace function rep_task_add(p_rep uuid, p_title text, p_detail text, p_due date) returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  return change_request('task_add', null, jsonb_build_object('rep', p_rep, 'title', trim(coalesce(p_title, '')), 'detail', p_detail, 'due', p_due));
+end $$;
+
+create or replace function rep_task_remove(p_id bigint, p_reason text default null) returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  return change_request('task_remove', p_id, '{}', p_reason);
+end $$;
+
+do $$ begin
+  if not exists (select 1 from pg_trigger where tgname = 'audit_change_requests') then
+    create trigger audit_change_requests after insert or update or delete on change_requests for each row execute function audit_trigger();
+  end if;
+  if not exists (select 1 from pg_trigger where tgname = 'keep_change_requests') then
+    create trigger keep_change_requests before delete on change_requests for each row execute function no_delete();
+  end if;
+end $$;
+
+
 -- ===== 40_first_setup.sql =====
 -- First setup on the real server (Supabase). Runs once, after 10_schema.sql and 20_logic.sql.
 -- Before running: put the email Mana will sign up with in place of OWNER_EMAIL. The first sign-up with
@@ -5701,7 +5963,7 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'crm_set_status(bigint, text, timestamptz, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'collection_extra(bigint, numeric, text, bigint)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'crm_set_status(bigint, text, timestamptz, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'collection_extra(bigint, numeric, text, bigint)', 'change_decide(bigint, boolean)', 'change_requests_list(text)', 'approvals_count()', 'manager_delete(text, bigint, text)', 'rep_tasks_admin()', 'rep_task_add(uuid, text, text, date)', 'rep_task_remove(bigint, text)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop
