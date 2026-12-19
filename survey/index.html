@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>معاينة سيفن إير HVAC</title>
+<meta name="claude:search" content="Arabic site-survey intake app for an HVAC and ventilation contractor. A surveyor walks through one question per screen on a tablet or phone, enters areas and room sizes while a floor plan draws itself live, then gets a clean client report and a data file. Dark, minimal, Tesla-like interface. Also: site visit form, معاينة موقع, HVAC survey.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@200;300;400;600&family=IBM+Plex+Sans+Arabic:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+/* layout idea: one question per screen, huge light headline, glass tiles, live plan beside input on wide screens */
+:root{--bg:#040814;--s1:#0A1226;--s2:#101A33;--line:rgba(255,255,255,.08);--tx:#F3F5F9;--mut:#8792A5;--acc:#2F6BFF;--acc2:#8BADFF;--ok:#9FB4D8;--disp:'Alexandria','IBM Plex Sans Arabic',system-ui,sans-serif;--body:'IBM Plex Sans Arabic','Alexandria',system-ui,sans-serif;color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font-family:var(--body);font-weight:300;-webkit-font-smoothing:antialiased}
+body{background:radial-gradient(1200px 620px at 85% -10%,rgba(47,107,255,.16),transparent 60%),radial-gradient(900px 500px at 0% 110%,rgba(47,107,255,.08),transparent 60%),var(--bg);background-attachment:fixed}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--acc2);outline-offset:3px}
+.app{max-width:1080px;margin:0 auto;padding:0 20px;min-height:100vh;display:flex;flex-direction:column}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script><script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+</head>
+<body>
+<div class="app" id="app">
+<style>
+.top{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:calc(14px + env(safe-area-inset-top)) 0 14px;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);background:linear-gradient(var(--bg),rgba(6,8,12,.6))}
+.brand{display:flex;align-items:baseline;gap:10px;font-family:var(--disp);letter-spacing:.34em;font-size:12px;font-weight:400;direction:ltr}
+.brand b{font-size:26px;font-weight:600;letter-spacing:0;color:#fff}
+.brand i{font-style:normal;color:#9DBBFF;font-weight:300;letter-spacing:.5em;text-shadow:0 0 18px rgba(80,130,255,.8)}.brand u{width:1px;height:18px;background:rgba(255,255,255,.25);align-self:center}.brand span{font-weight:400}
+.ring{display:flex;align-items:center;gap:10px;color:var(--mut);font-size:13px;direction:rtl}
+.ring svg{width:38px;height:38px;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:3}
+.prog{height:2px;background:var(--line);border-radius:2px;overflow:hidden}
+.prog>i{display:block;height:100%;background:linear-gradient(270deg,var(--acc),var(--acc2));transition:width .5s cubic-bezier(.2,.8,.2,1)}
+</style>
+<header class="top"><div class="brand"><b>7</b><span>SEVEN AIR</span><u></u><i>HVAC</i></div><div class="ring" id="ring"></div></header>
+<div class="prog"><i id="bar" style="width:0%"></i></div>
+<main id="main"></main>
+</div>
+<style>
+main{flex:1;padding:clamp(26px,6vh,64px) 0 150px}
+.eyebrow{font-size:13px;letter-spacing:.02em;color:var(--acc2);font-weight:500;margin-bottom:14px}
+h1{font-family:var(--disp);font-weight:200;font-size:clamp(34px,7.4vw,68px);line-height:1.12;margin:0 0 14px;letter-spacing:-.01em;text-wrap:balance}
+h1 em{font-style:normal;color:var(--acc2)}
+.sub{color:var(--mut);font-size:clamp(15px,2.2vw,19px);line-height:1.7;max-width:34em;margin:0 0 34px;text-wrap:pretty}
+.stage{animation:in .55s cubic-bezier(.2,.8,.2,1) both}
+@keyframes in{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.split{display:grid;gap:28px;grid-template-columns:1fr}
+@media(min-width:900px){.split.plan{grid-template-columns:1fr 1fr;align-items:start}.sticky{position:sticky;top:96px}}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+.grid.w2{grid-template-columns:repeat(2,1fr)}
+.tile{position:relative;text-align:right;display:flex;flex-direction:column;gap:14px;justify-content:space-between;min-height:112px;padding:18px;border-radius:22px;background:var(--s1);border:1px solid var(--line);transition:.25s cubic-bezier(.2,.8,.2,1);font-size:16px;font-weight:400}
+.tile svg{width:30px;height:30px;stroke:var(--mut);fill:none;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;transition:.25s}
+.tile small{display:block;color:var(--mut);font-size:12.5px;font-weight:300;margin-top:3px}
+.tile:hover{border-color:rgba(255,255,255,.2);transform:translateY(-2px)}
+.tile.on{border-color:var(--acc);background:linear-gradient(160deg,rgba(47,107,255,.22),rgba(47,107,255,.04));box-shadow:0 14px 44px -16px rgba(47,107,255,.65)}
+.tile.on svg{stroke:#fff}
+.tile.on::after{content:"";position:absolute;top:16px;left:16px;width:9px;height:9px;border-radius:50%;background:var(--acc2);box-shadow:0 0 12px var(--acc2)}
+.pills{display:flex;flex-wrap:wrap;gap:10px}
+.pill{padding:13px 22px;border-radius:999px;background:var(--s1);border:1px solid var(--line);font-size:15.5px;font-weight:400;transition:.2s}
+.pill.on{background:#fff;color:#06080C;border-color:#fff;font-weight:500}
+.lbl{display:block;font-size:13px;color:var(--mut);margin:26px 0 10px}
+.f{display:flex;flex-direction:column;gap:6px;flex:1;min-width:130px}
+.f label{font-size:12.5px;color:var(--mut)}
+input.in,select.in,textarea.in{width:100%;background:transparent;border:0;border-bottom:1px solid rgba(255,255,255,.18);color:var(--tx);font:300 clamp(20px,3.2vw,28px)/1.4 var(--body);padding:10px 2px;border-radius:0;transition:.25s;appearance:none;-webkit-appearance:none}
+input.in:focus,select.in:focus,textarea.in:focus{outline:0;border-color:var(--acc2);box-shadow:0 1px 0 var(--acc2)}
+input.in::placeholder,textarea.in::placeholder{color:#4A5466}
+textarea.in{font-size:19px;border:1px solid var(--line);border-radius:18px;padding:16px;background:var(--s1);min-height:130px;resize:vertical}
+select.in{font-size:17px;background:var(--s2);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.num{direction:ltr;text-align:right;font-variant-numeric:tabular-nums}
+.row{display:flex;gap:18px;flex-wrap:wrap}
+.card{background:var(--s1);border:1px solid var(--line);border-radius:24px;padding:22px;margin-bottom:14px;animation:in .45s both}
+.card h3{margin:0 0 4px;font:400 15px var(--body);color:var(--acc2);display:flex;justify-content:space-between;align-items:center}
+.x{width:34px;height:34px;border-radius:50%;background:var(--s2);color:var(--mut);font-size:18px;line-height:1}
+.add{width:100%;padding:18px;border-radius:22px;border:1px dashed rgba(255,255,255,.22);color:var(--acc2);font-size:16px;font-weight:400;transition:.2s}
+.add:hover{background:rgba(47,107,255,.08);border-color:var(--acc)}
+.chipsm{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.chipsm .pill{padding:8px 14px;font-size:13.5px}
+.planbox{border:1px solid var(--line);border-radius:26px;background:linear-gradient(180deg,#0B1018,#080B10);padding:16px;overflow:hidden}
+.planbox .cap{display:flex;justify-content:space-between;color:var(--mut);font-size:12.5px;margin-bottom:8px;letter-spacing:.04em}
+.planbox svg{width:100%;height:auto;display:block}
+.tabs{display:flex;gap:8px;margin-bottom:12px}
+.cta{position:fixed;inset:auto 0 0 0;z-index:30;padding:18px 20px calc(18px + env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 42%)}
+.cta .in2{max-width:1080px;margin:0 auto;display:flex;gap:12px}
+.btn{height:58px;border-radius:999px;padding:0 34px;font-size:17px;font-weight:500;transition:.25s}
+.btn.p{flex:1;background:#fff;color:#06080C;box-shadow:0 12px 40px -10px rgba(255,255,255,.35)}
+.btn.p:hover{transform:translateY(-1px)}
+.btn.g{background:rgba(255,255,255,.07);border:1px solid var(--line);backdrop-filter:blur(14px)}
+.btn.acc{background:var(--acc);color:#fff;box-shadow:0 14px 44px -12px rgba(47,107,255,.8)}
+.hero{padding-top:6vh}
+.meta{display:flex;gap:28px;flex-wrap:wrap;color:var(--mut);font-size:14px;margin:0 0 38px}
+.meta b{display:block;font:200 34px var(--disp);color:var(--tx);letter-spacing:-.01em}
+.list .it{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:20px 22px;border-radius:20px;background:var(--s1);border:1px solid var(--line);margin-bottom:10px;width:100%;text-align:right;transition:.2s}
+.list .it:hover{border-color:rgba(255,255,255,.22)}
+.it small{color:var(--mut);display:block;margin-top:3px;font-size:13px}
+.pc{font:200 22px var(--disp);color:var(--acc2);direction:ltr}
+.compass{display:grid;grid-template-columns:1fr 1fr 1fr;grid-template-rows:auto auto auto;gap:14px;max-width:460px;margin:8px auto 0;align-items:center}
+.compass .f{min-width:0;align-items:center;text-align:center}
+.compass input{text-align:center}
+.compass .mid{grid-column:2;grid-row:2;width:84px;height:84px;margin:auto;border-radius:50%;border:1px solid var(--line);background:radial-gradient(circle,rgba(47,107,255,.25),transparent 70%);display:grid;place-items:center;font:200 12px var(--disp);color:var(--mut);letter-spacing:.2em}
+.photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;margin-top:16px}
+.photos div{position:relative;aspect-ratio:1;border-radius:18px;overflow:hidden;border:1px solid var(--line)}
+.photos img{width:100%;height:100%;object-fit:cover}
+.photos em{position:absolute;bottom:0;right:0;left:0;padding:16px 10px 8px;font:400 12px var(--body);font-style:normal;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.75))}.photos button{position:absolute;top:6px;left:6px;width:28px;height:28px;border-radius:50%;background:rgba(0,0,0,.6);color:#fff}
+.sheet{background:#F7F8FA;color:#0B1220;border-radius:28px;padding:clamp(22px,4vw,46px);margin-top:10px;font-weight:400}
+.sheet h2{font:200 clamp(26px,4.6vw,42px)/1.2 var(--disp);margin:6px 0 4px;color:#0B1220}
+.sheet .ref{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #D9DEE7;padding-bottom:18px;margin-bottom:24px;direction:rtl}
+.sheet .logo{font:600 24px var(--disp);direction:ltr;letter-spacing:.2em;color:#0B1220}
+.sheet .logo i{font:300 11px var(--disp);letter-spacing:.3em;color:#6B7690;font-style:normal;margin-left:8px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin:20px 0 26px}
+.kpi{background:#fff;border:1px solid #E1E6EE;border-radius:18px;padding:16px}
+.kpi b{display:block;font:300 30px var(--disp);color:#0B1220;direction:ltr;text-align:right}
+.kpi span{font-size:12.5px;color:#6B7690}
+.sec{margin-top:26px}.sec h4{margin:0 0 10px;font:600 13px var(--body);color:#2F6BFF}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:0 24px}
+@media(max-width:560px){.kv{grid-template-columns:1fr}}
+.kv div{display:flex;justify-content:space-between;gap:14px;padding:10px 0;border-bottom:1px solid #E6EAF1;font-size:15px}
+.kv span{color:#6B7690}.kv b{font-weight:500;text-align:left}
+.miss{background:#EEF3FF;border:1px solid #CFDBFF;border-radius:16px;padding:14px 18px;color:#1A3A8F;font-size:14.5px;margin-top:18px}
+.sheet .planbox{background:#0B1018;margin-top:6px}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.toast{position:fixed;top:78px;left:50%;transform:translateX(-50%);background:#fff;color:#06080C;padding:12px 22px;border-radius:999px;font-weight:500;z-index:50;animation:in .3s both}
+.cpy{width:100%;margin-top:12px;font:12px/1.5 ui-monospace,monospace;direction:ltr;background:#fff;color:#0B1220;border:1px solid #D9DEE7;border-radius:14px;padding:12px;min-height:120px}
+</style>
+<script>
+const ICON={
+restaurant:'<path d="M7 3v8a2 2 0 0 0 2 2v8M5 3v6M9 3v6M17 3c-2 2-3 5-3 8h3v10"/>',
+cafe:'<path d="M4 8h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10h2a2 2 0 0 1 0 4h-2M8 3c0 1.5-1 1.5-1 3M12 3c0 1.5-1 1.5-1 3"/>',
+clinic:'<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/>',
+office:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/>',
+shop:'<path d="M5 9h14l-1 11H6zM9 9V7a3 3 0 0 1 6 0v2"/>',
+home:'<path d="M4 11 12 4l8 7v9H4zM10 20v-5h4v5"/>',
+factory:'<path d="M3 20V9l6 4V9l6 4V5h3v15zM7 20v-3M12 20v-3"/>',
+other:'<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+conc:'<rect x="3" y="6" width="18" height="7" rx="2"/><path d="M7 13v3M12 13v3M17 13v3"/>',
+split:'<rect x="3" y="5" width="18" height="6" rx="2"/><path d="M7 15c0 2 2 2 2 4M12 15c0 2 2 2 2 4M17 15c0 2 2 2 2 4"/>',
+vrf:'<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/><path d="M11 7h4a2 2 0 0 1 2 2v4"/>',
+fcu:'<rect x="4" y="8" width="16" height="9" rx="2"/><circle cx="12" cy="12.5" r="2.5"/><path d="M4 20h16"/>',
+chiller:'<rect x="3" y="9" width="18" height="9" rx="2"/><circle cx="8" cy="13.5" r="2"/><circle cx="15" cy="13.5" r="2"/><path d="M6 9V6h4v3"/>',
+fresh:'<path d="M4 9h10a3 3 0 1 0-3-3M4 14h14a3 3 0 1 1-3 3M4 19h6"/>',
+exhaust:'<circle cx="12" cy="12" r="3"/><path d="M12 9c0-4 5-4 5-1M15 12c4 0 4 5 1 5M12 15c0 4-5 4-5 1M9 12c-4 0-4-5-1-5"/>',
+flame:'<path d="M12 21c4 0 6-2.7 6-6 0-3-2-4.5-3-7-1.5 1-2 2.3-2 3.5C12 9 11 5 9 3c0 4-3 6-3 11 0 4 2.5 7 6 7z"/>',
+chimney:'<path d="M8 21V9h8v12M6 9h12M10 5c0-1.5 2-1.5 2-3M14 5c0-1.5 2-1.5 2-3"/>',
+water:'<path d="M12 3s6 6 6 11a6 6 0 0 1-12 0c0-5 6-11 6-11z"/>',
+bolt:'<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
+sun:'<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
+fridge:'<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M6 10h12M9 6v2M9 13v3"/>',
+fan:'<circle cx="12" cy="12" r="2"/><path d="M12 10C12 5 8 4 8 7s4 3 4 3M14 12c5 0 6 4 3 4s-3-4-3-4M12 14c0 5 4 6 4 3s-4-3-4-3M10 12c-5 0-6-4-3-4s3 4 3 4"/>',
+dish:'<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="13" r="4"/><path d="M8 7h.01M11 7h.01"/>',
+shisha:'<path d="M12 3v4M9 7h6l-1 4h-4zM12 11v5M8 21h8a4 4 0 0 0-8 0zM15 8c3 0 4 2 4 5"/>',
+coffee:'<rect x="5" y="4" width="14" height="14" rx="3"/><path d="M9 18v3M15 18v3M9 9h6"/>',
+oven:'<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9h16M8 6.5h.01M11 6.5h.01"/><rect x="7" y="12" width="10" height="5" rx="1"/>',
+grill:'<path d="M4 11h16a8 8 0 0 1-16 0zM8 21l1-3M16 21l-1-3M8 7c0-2 2-2 2-4M13 7c0-2 2-2 2-4"/>',
+fryer:'<path d="M5 9h14l-1.5 10h-11zM8 9V6h8v3M19 12h2"/>',
+stove:'<rect x="4" y="9" width="16" height="11" rx="2"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="6" r="2"/>',
+dot:'<circle cx="12" cy="12" r="4"/>'};
+const ic=n=>`<svg viewBox="0 0 24 24">${ICON[n]||ICON.dot}</svg>`;
+const TYPES=[['restaurant','مطعم'],['cafe','كافيه'],['clinic','عيادة / مركز طبي'],['office','مكتب / شركة'],['shop','محل / مول'],['home','فيلا / شقة'],['factory','مصنع / مخزن'],['other','نوع تاني']];
+const RTYPES=[['hall','صالة'],['kitchen','مطبخ'],['bar','بار'],['shisha','غرفة شيشة'],['office','مكتب'],['toilet','حمامات'],['store','مخزن'],['other','أخرى']];
+const CEILS=[['gypsum','جبس بورد'],['open','سقف مفتوح (دكت ظاهر)'],['slab','خرسانة بدون تشطيب'],['tile','أسقف جاهزة (تايل)']];
+const EQUIP=[['fryer','قلاية'],['grill','شواية'],['oven','فرن'],['stove','بوتاجاز'],['dish','غسالة أطباق'],['shisha','شيشة'],['coffee','ماكينة قهوة'],['fridge','تلاجات']];
+const HV=[['conc','كونسيلد (ducted)'],['split','سبليت'],['vrf','VRF / VRV'],['fcu','فان كويل'],['chiller','شيلر'],['dot','مش متأكد']];
+const VENT=[['fresh','فريش اير'],['exhaust','ميك اب اير'],['flame','شفط مطبخ / هود'],['water','شفط حمامات'],['shisha','شفط شيشة'],['chimney','مدخنة'],['fan','شفط بار']];
+const VENT_IDS=['fresh','makeup','hood','toilet','shisha','chimney','bar'];
+const LBL=Object.fromEntries([...TYPES,...RTYPES,...CEILS,...EQUIP,...HV].map(x=>[x[0],x[1]]));
+const VLBL={fresh:'فريش اير',makeup:'ميك اب اير',hood:'شفط مطبخ / هود',toilet:'شفط حمامات',shisha:'شفط شيشة',chimney:'مدخنة',bar:'شفط بار'};
+let S,view='home',step=0,saved=[],store=null,timer=null;
+const fresh=()=>({id:'SA-'+new Date().toISOString().slice(2,10).replace(/-/g,'')+'-'+Math.floor(100+Math.random()*900),created:Date.now(),updated:Date.now(),
+ client:{name:'',company:'',phone:'',address:'',surveyor:'',decider:''},proj:{type:'',status:'',timeline:'',budget:'',facade:''},floors:[{name:'الدور الأرضي',area:'',h:'',ceil:'',voidH:'',cols:''}],rooms:[],
+ glass:{N:'',E:'',S:'',W:'',shade:''},occ:{seats:'',persons:'',hours:'',smoking:''},kit:{equip:[],fuel:'',hood:'',existing:'',meals:'',burners:'',top:'',roofDist:'',discharge:'',shisha:''},bld:{struct:'',beam:'',level:'',sprk:'',lift:'',hours:'',permit:'',landlord:''},hvac:{systems:[],existing:'',level:'',noise:''},vent:[],
+ svc:{power:'',kw:'',water:'',outdoor:'',shaft:'',roof:'',neighbors:'',chimney:''},notes:'',photos:[]});
+const dm=(b,o)=>{for(const k in o){if(o[k]&&typeof o[k]==='object'&&!Array.isArray(o[k])&&b[k]&&typeof b[k]==='object'&&!Array.isArray(b[k]))dm(b[k],o[k]);else b[k]=o[k]}return b};
+const get=(o,p)=>p.split('.').reduce((a,k)=>a==null?a:a[k],o);
+const set=(o,p,v)=>{const ks=p.split('.');let a=o;for(let i=0;i<ks.length-1;i++)a=a[ks[i]];a[ks[ks.length-1]]=v};
+const norm=s=>String(s).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/٫/g,'.').replace(/[^\d.]/g,'');
+const n=v=>{const x=parseFloat(v);return isFinite(x)?x:0};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const roomArea=r=>n(r.l)*n(r.w);
+const totalArea=()=>S.floors.reduce((a,f)=>a+n(f.area),0);
+const glassTotal=()=>['N','E','S','W'].reduce((a,k)=>a+n(S.glass[k]),0);
+const hasKitchen=()=>['restaurant','cafe','other'].includes(S.proj.type)||S.rooms.some(r=>r.type==='kitchen'||r.type==='bar');
+const STEPS=[
+ {id:'client',t:'مين العميل؟',s:'بيانات التواصل والموقع.',r:()=>S.client.name&&S.client.phone&&S.client.address},
+ {id:'type',t:'المكان ده <em>إيه</em>؟',s:'نوع النشاط بيحدد معدلات الهواء والأحمال.',r:()=>S.proj.type},
+ {id:'floors',t:'الأدوار والمساحات',s:'مساحة كل دور وارتفاعه الصافي ونوع السقف.',r:()=>S.floors.every(f=>n(f.area)&&n(f.h)&&f.ceil)},
+ {id:'rooms',t:'الفراغات من جوه',s:'اكتب كل فراغ بأبعاده، والمسقط بيترسم قدامك.',r:()=>S.rooms.some(r=>roomArea(r)>0)},
+ {id:'glass',t:'الزجاج والواجهات',s:'مساحة الزجاج بالمتر المربع في كل اتجاه. لو مفيش سيبها فاضية.',r:()=>glassTotal()>0||S.glass.shade==='none'},
+ {id:'occ',t:'الزحمة',s:'الأفراد هم اللي بيحددوا الفريش اير.',r:()=>n(S.occ.persons)},
+ {id:'kit',t:'المطبخ والمعدات',s:'المعدات والوقود بتحدد الهود والميك اب.',show:hasKitchen,r:()=>S.kit.equip.length&&S.kit.fuel},
+ {id:'bld',t:'المبنى <em>والوصول</em>',s:'الهيكل والكمرات والرشاشات وإزاي الشغل هيدخل.',r:()=>S.bld.struct&&S.bld.sprk},
+ {id:'hvac',t:'التكييف المطلوب',s:'اختار اللي العميل عايزه أو اللي شايفه مناسب.',r:()=>S.hvac.systems.length},
+ {id:'vent',t:'التهوية المطلوبة',s:'اختار كل اللي محتاجه المكان.',r:()=>S.vent.length},
+ {id:'svc',t:'الكهربا والخدمات',s:'اللي هيحدد أماكن الوحدات والمواسير.',r:()=>S.svc.power&&S.svc.outdoor},
+ {id:'biz',t:'التوقيت <em>والميزانية</em>',s:'عشان العرض يطلع على قد القرار والوقت.',r:()=>S.proj.timeline&&S.proj.budget},
+ {id:'media',t:'صور وملاحظات',s:'صور للسقف والأعمدة والأماكن الصعبة، وأي ملاحظة.',r:()=>S.photos.length||S.notes},
+ {id:'review',t:'ملف المعاينة',s:'',r:()=>true}];
+const live=()=>STEPS.filter(s=>!s.show||s.show());
+const CORE=[()=>S.bld.struct&&S.bld.sprk,()=>S.proj.timeline&&S.proj.budget,()=>S.client.name,()=>S.client.phone,()=>S.client.address,()=>S.proj.type,()=>S.floors.every(f=>n(f.area)&&n(f.h)),()=>S.floors.every(f=>f.ceil),()=>S.rooms.some(r=>roomArea(r)>0),()=>glassTotal()>0||S.glass.shade==='none',()=>n(S.occ.persons),()=>!hasKitchen()||(S.kit.equip.length&&S.kit.fuel),()=>S.hvac.systems.length,()=>S.vent.length,()=>S.svc.power,()=>S.svc.outdoor];
+const pct=()=>Math.round(CORE.filter(f=>f()).length/CORE.length*100);
+const MISS=['بيانات المبنى (الهيكل والرشاشات)','التوقيت والميزانية','اسم العميل','رقم العميل','عنوان الموقع','نوع المكان','مساحة وارتفاع كل دور','نوع السقف','أبعاد الفراغات','الزجاج','عدد الأفراد','معدات المطبخ والوقود','نظام التكييف','نوع التهوية','الكهربا','مكان الوحدة الخارجية'];
+const missing=()=>CORE.map((f,i)=>f()?null:MISS[i]).filter(Boolean);
+/* ---------- storage ---------- */
+async function initStore(){try{const db=await claude.use('db');if(db){store={kind:'db',async list(){const q=await db.collection('surveys').get();return q.docs.map(d=>d.data())},async put(o){await db.doc('surveys/'+o.id).set(o)}};return}}catch(e){}
+ store={kind:'local',async list(){try{return JSON.parse(localStorage.getItem('sa_surveys')||'[]')}catch(e){return[]}},async put(o){try{const l=JSON.parse(localStorage.getItem('sa_surveys')||'[]').filter(x=>x.id!==o.id);l.push(o);localStorage.setItem('sa_surveys',JSON.stringify(l))}catch(e){}}}}
+async function refreshList(){try{saved=(await store.list()).sort((a,b)=>b.updated-a.updated)}catch(e){saved=[]}if(view==='home')render()}
+function queueSave(){S.updated=Date.now();clearTimeout(timer);timer=setTimeout(async()=>{try{await store?.put(JSON.parse(JSON.stringify(S)))}catch(e){}},900);snap()}
+function snap(){try{window.claude?.hot?.snapshot?.(()=>({S,view,step}))}catch(e){}}
+/* ---------- header ---------- */
+function drawRing(){const p=view==='home'?0:pct(),c=2*Math.PI*16;$('#ring').innerHTML=view==='home'?'':`<span>اكتمال المعاينة</span><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="16" stroke="rgba(255,255,255,.1)"/><circle cx="20" cy="20" r="16" stroke="#8BADFF" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${c*(1-p/100)}" style="transition:stroke-dashoffset .6s"/></svg><b style="font-weight:500;color:#fff;direction:ltr">${p}%</b>`;
+ const L=live(),i=L.findIndex(s=>s.id===STEPS[step].id);$('#bar').style.width=view==='home'?'0%':((i+1)/L.length*100)+'%'}
+const $=q=>document.querySelector(q);
+/* ---------- plan ---------- */
+function pack(rs){const sum=rs.reduce((a,r)=>a+n(r.l)*n(r.w),0),mx=Math.max(...rs.map(r=>n(r.l))),W=Math.max(mx,Math.sqrt(sum)*1.55);let x=0,y=0,rh=0,tw=0;const P=[];
+ for(const r of rs){const l=n(r.l),w=n(r.w);if(x+l>W+1e-6&&x>0){x=0;y+=rh+.3;rh=0}P.push({r,x,y,l,w});x+=l+.3;rh=Math.max(rh,w);tw=Math.max(tw,x-.3)}return{P,tw,th:y+rh}}
+const roomsOf=fi=>S.rooms.map((r,i)=>({...r,i})).filter(r=>String(r.floor)===String(fi)&&n(r.l)>0&&n(r.w)>0);
+const EMPTY=`<svg viewBox="0 0 600 300"><text x="300" y="150" text-anchor="middle" fill="#4A5466" font-size="17" font-family="IBM Plex Sans Arabic">أول ما تكتب أبعاد فراغ، المجسم هيطلع هنا</text></svg>`;
+const fillBy={kitchen:[.5,.75,1],bar:[.45,.7,1],shisha:[.45,.7,1]};
+function isoSVG(rs,H,labels=true,anim=true){if(!rs.length)return EMPTY;const {P,tw,th}=pack(rs),c=.866,sn=.5,Hh=H||3.4;
+ const pr=(x,y,z,u)=>[(x-y)*c*u,(x+y)*sn*u-z*u*1.15];
+ let mnx=1e9,mxx=-1e9,mny=1e9,mxy=-1e9;for(const [x,y,z] of [[0,0,0],[tw,0,0],[0,th,0],[tw,th,0],[0,0,Hh],[tw,0,Hh],[0,th,Hh],[tw,th,Hh]]){const [a,b]=pr(x,y,z,1);mnx=Math.min(mnx,a);mxx=Math.max(mxx,a);mny=Math.min(mny,b);mxy=Math.max(mxy,b)}
+ const u=Math.min(520/(mxx-mnx),290/(mxy-mny)),ox=300-((mxx+mnx)/2)*u,oy=40-mny*u,T=(x,y,z)=>{const [a,b]=pr(x,y,z,u);return `${(a+ox).toFixed(1)},${(b+oy).toFixed(1)}`};
+ let o=`<svg viewBox="0 0 600 ${Math.round((mxy-mny)*u+86)}" font-family="IBM Plex Sans Arabic"><defs><radialGradient id="gl" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#2F6BFF" stop-opacity=".35"/><stop offset="1" stop-color="#2F6BFF" stop-opacity="0"/></radialGradient><linearGradient id="tp" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7FA6FF" stop-opacity=".55"/><stop offset="1" stop-color="#2F6BFF" stop-opacity=".28"/></linearGradient></defs>`;
+ const cx=(a=>a)(300),cy=oy+((mxy)*u)+8;o+=`<ellipse cx="${cx}" cy="${(mxy-mny)*u*.62+oy+14}" rx="${(mxx-mnx)*u*.58}" ry="${(mxy-mny)*u*.34}" fill="url(#gl)"/>`;
+ o+=`<polygon points="${T(-.35,-.35,0)} ${T(tw+.35,-.35,0)} ${T(tw+.35,th+.35,0)} ${T(-.35,th+.35,0)}" fill="rgba(255,255,255,.035)" stroke="rgba(255,255,255,.12)"/>`;
+ const sorted=[...P].sort((p,q)=>(p.x+p.y)-(q.x+q.y)||p.y-q.y);let k=0;
+ for(const p of sorted){const {x,y,l,w}=p,h=Hh*(p.r.type==='toilet'?.9:1),f=fillBy[p.r.type]||[.38,.55,.95],d=.07*k++;
+  o+=`<g ${anim?`class="blk" style="animation-delay:${d}s"`:''}>`+
+  `<polygon points="${T(x,y+w,0)} ${T(x+l,y+w,0)} ${T(x+l,y+w,h)} ${T(x,y+w,h)}" fill="rgba(20,45,120,${f[1]})" stroke="#5B8CFF" stroke-width=".8"/>`+
+  `<polygon points="${T(x+l,y,0)} ${T(x+l,y+w,0)} ${T(x+l,y+w,h)} ${T(x+l,y,h)}" fill="rgba(8,22,70,${f[2]})" stroke="#5B8CFF" stroke-width=".8"/>`+
+  `<polygon points="${T(x,y,h)} ${T(x+l,y,h)} ${T(x+l,y+w,h)} ${T(x,y+w,h)}" fill="url(#tp)" stroke="#9DBBFF" stroke-width="1"/>`;
+  if(labels){const [lx,ly]=T(x+l/2,y+w/2,h).split(',').map(Number),fs=Math.max(10,Math.min(17,Math.sqrt(l*w)*u*.2));o+=`<text x="${lx}" y="${ly}" text-anchor="middle" fill="#fff" font-size="${fs}" font-weight="500">${esc(p.r.name||LBL[p.r.type]||'')}</text><text x="${lx}" y="${+ly+fs+2}" text-anchor="middle" fill="#CFE0FF" font-size="${fs-3}">\u2066${(l*w).toFixed(1)}\u2069 م²</text>`}
+  if(anim){const [ax,ay]=T(x+l/2,y+w/2,h).split(',').map(Number);for(let q=0;q<3;q++)o+=`<circle class="air" cx="${ax+(q-1)*l*u*.16}" cy="${ay}" r="2" style="animation-delay:${(d+q*.9).toFixed(2)}s"/>`}
+  o+='</g>'}
+ return o+`</svg>`}
+function planSVG(fi){const rs=roomsOf(fi);return isoSVG(rs,n(S.floors[+fi]?.h)||3.4)}
+/* ---------- renderers ---------- */
+const chips=(k,opts,cls='pill',cur)=>opts.map(([v,l])=>`<button class="${cls} ${(cur??get(S,k))===v?'on':''}" data-pick="${k}" data-v="${v}">${l}</button>`).join('');
+const tiles=(k,opts,multi)=>`<div class="grid">${opts.map(([v,l])=>{const on=multi?get(S,k).includes(v):get(S,k)===v;return `<button class="tile ${on?'on':''}" data-${multi?'multi':'pick'}="${k}" data-v="${v}">${ic(v)}<span>${l}</span></button>`}).join('')}</div>`;
+const fld=(k,l,ph,o={})=>`<div class="f"><label>${l}</label><input class="in ${o.num?'num':''}" ${o.num?'inputmode="decimal" data-num="1"':''} ${o.tel?'inputmode="tel" type="tel" data-num="1"':''} id="${k.replace(/\./g,'-')}" data-k="${k}" value="${esc(get(S,k))}" placeholder="${ph||''}" autocomplete="off"></div>`;
+const PHT=[['ceiling','السقف'],['cols','أعمدة وكمرات'],['roof','السطح'],['facade','الواجهة'],['panel','لوحة الكهربا'],['kitchen','المطبخ'],['other','أخرى']];const phl=t=>(PHT.find(x=>x[0]===t)||[])[1]||'';
+const V={
+ bld(){return `<span class="lbl" style="margin-top:0">الهيكل الإنشائي</span><div class="pills">${chips('bld.struct',[['rc','خرسانة مسلحة'],['steel','هيكل حديد'],['mixed','مختلط']])}</div><div class="row" style="margin-top:22px">${fld('bld.beam','عمق الكمرات (سم)','60',{num:1})}${fld('bld.level','رقم الدور عن الأرض','0',{num:1})}</div><span class="lbl">رشاشات الحريق في السقف</span><div class="pills">${chips('bld.sprk',[['yes','فيه'],['no','مفيش'],['unk','مش عارف']])}</div><span class="lbl">أسانسير للمواد</span><div class="pills">${chips('bld.lift',[['yes','فيه'],['no','مفيش']])}</div><span class="lbl">مواعيد الشغل</span><div class="pills">${chips('bld.hours',[['any','أي وقت'],['night','بالليل بس'],['limited','مواعيد محدودة']])}</div><span class="lbl">تصريح دخول</span><div class="pills">${chips('bld.permit',[['none','مش مطلوب'],['assoc','اتحاد ملاك'],['mall','إدارة مول / مبنى']])}</div><span class="lbl">موافقة المالك على الوحدات الخارجية والواجهة</span><div class="pills">${chips('bld.landlord',[['ok','موافق'],['no','رافض'],['unk','لسه']])}</div>`},
+ biz(){return `<span class="lbl" style="margin-top:0">إمتى عايز يبدأ؟</span><div class="pills">${chips('proj.timeline',[['now','عاجل'],['month','خلال شهر'],['q','1 – 3 شهور'],['study','لسه بيدرس']])}</div><span class="lbl">الميزانية التقريبية (جنيه)</span><div class="pills">${chips('proj.budget',[['<100','أقل من 100 ألف'],['100-300','100 – 300 ألف'],['300-750','300 – 750 ألف'],['750+','أكتر من 750 ألف']])}</div><span class="lbl">مين صاحب القرار؟</span><div class="pills">${chips('client.decider',[['owner','العميل نفسه'],['consult','مهندس استشاري'],['gc','مقاول عام'],['landlord','مالك المبنى']])}</div>`},
+home(){const hasD=saved.length;const demo=isoSVG([{type:'hall',name:'الصالة',l:10,w:6.5},{type:'bar',name:'البار',l:5,w:3.5},{type:'kitchen',name:'المطبخ',l:4.5,w:3.5},{type:'store',name:'مخزن',l:3,w:3.5}],3.6);return `<div class="stage hero"><div class="ghost" aria-hidden="true">HVAC</div><div class="heroviz"><div class="floaty">${demo}</div></div><div class="eyebrow">SITE SURVEY</div><h1>معاينة الموقع،<br><em>بدقة مهندس.</em></h1><p class="sub">اسأل سؤال واحد في كل شاشة، والمسقط بيترسم قدام العميل، وفي الآخر ملف جاهز للعميل وبيانات جاهزة للحسابات.</p>
+ <div class="meta"><div><b>14</b>شاشة</div><div><b>10</b>دقايق تقريبًا</div><div><b>0</b>ورق</div></div>
+ ${hasD?`<span class="lbl">معايناتك المحفوظة</span><div class="list">${saved.map(s=>`<button class="it" data-open="${esc(s.id)}"><div>${esc(s.client?.name||'بدون اسم')} <small>${esc(LBL[s.proj?.type]||'')} · ${new Date(s.updated).toLocaleDateString('ar-EG')} · ${esc(s.id)}</small></div><div class="pc">${calcPct(s)}%</div></button>`).join('')}</div>`:''}</div>
+ <div class="cta"><div class="in2"><button class="btn p" data-act="new">ابدأ معاينة جديدة</button></div></div>`},
+client(){return `<div class="row">${fld('client.name','اسم العميل','مثال: م. أحمد')}${fld('client.company','الشركة / الجهة','اختياري')}</div><div class="row" style="margin-top:22px">${fld('client.phone','رقم الموبايل','01xxxxxxxxx',{tel:1})}${fld('client.surveyor','اسم المعاين','اختياري')}</div><div class="row" style="margin-top:22px">${fld('client.address','عنوان الموقع','المنطقة، الشارع، رقم المحل / الدور')}</div>`},
+type(){return tiles('proj.type',TYPES)+`<span class="lbl">حالة المكان دلوقتي</span><div class="pills">${chips('proj.status',[['bare','على الطوب'],['finish','في التشطيب'],['running','شغال حاليًا'],['reno','تجديد']])}</div>`},
+floors(){return S.floors.map((f,i)=>`<div class="card"><h3><span>${esc(f.name||'دور '+(i+1))}</span>${S.floors.length>1?`<button class="x" data-delfloor="${i}">×</button>`:''}</h3>
+ <div class="row" style="margin-top:12px">${fld(`floors.${i}.name`,'اسم الدور','')}${fld(`floors.${i}.area`,'المساحة (م²)','100',{num:1})}${fld(`floors.${i}.h`,'الارتفاع الصافي (م)','3.6',{num:1})}</div>
+ <span class="lbl">السقف</span><div class="chipsm" style="margin-top:0">${chips(`floors.${i}.ceil`,CEILS)}</div>
+ <div class="row" style="margin-top:18px">${fld(`floors.${i}.voidH`,'ارتفاع الفراغ فوق السقف (سم)','80',{num:1})}${fld(`floors.${i}.cols`,'عدد الأعمدة','4',{num:1})}</div></div>`).join('')+`<button class="add" data-act="addfloor">+ إضافة دور</button>`},
+rooms(){const fo=S.floors.map((f,i)=>[String(i),f.name||'دور '+(i+1)]);const cf=window._pf??'0';
+ return `<div class="split plan"><div>${S.rooms.map((r,i)=>`<div class="card"><h3><span>${esc(r.name||LBL[r.type]||'فراغ '+(i+1))}</span><button class="x" data-delroom="${i}">×</button></h3>
+ <div class="chipsm">${chips(`rooms.${i}.type`,RTYPES,'pill')}</div>
+ <div class="row" style="margin-top:14px">${fld(`rooms.${i}.name`,'الاسم (اختياري)','')}${fld(`rooms.${i}.l`,'الطول (م)','6',{num:1})}${fld(`rooms.${i}.w`,'العرض (م)','6',{num:1})}</div>
+ ${S.floors.length>1?`<div class="chipsm">${chips(`rooms.${i}.floor`,fo,'pill')}</div>`:''}</div>`).join('')}<button class="add" data-act="addroom">+ إضافة فراغ</button></div>
+ <div class="sticky"><div class="planbox"><div class="cap"><span>المجسم لايف</span><span>تخطيطي بدون مقياس رسم</span></div>${S.floors.length>1?`<div class="tabs">${chips('_pf',fo,'pill',cf)}</div>`:''}<div id="plan">${planSVG(cf)}</div></div></div></div>`},
+glass(){return `<span class="lbl" style="margin-top:0">الواجهة الرئيسية بتبص ناحية</span><div class="pills">${chips('proj.facade',[['N','شمال'],['E','شرق'],['S','جنوب'],['W','غرب']])}</div><span class="lbl">مساحة الزجاج في كل اتجاه</span><div class="compass"><div class="f" style="grid-column:2">${fldIn('glass.N','شمال')}</div><div class="f" style="grid-column:3;grid-row:2">${fldIn('glass.E','شرق')}</div><div class="mid">N</div><div class="f" style="grid-column:1;grid-row:2">${fldIn('glass.W','غرب')}</div><div class="f" style="grid-column:2;grid-row:3">${fldIn('glass.S','جنوب')}</div></div>
+ <span class="lbl">التظليل</span><div class="pills">${chips('glass.shade',[['none','مفيش زجاج'],['blind','ستاير / بلايندز'],['film','فيلم عاكس'],['overhang','بروز / مظلة'],['no','من غير تظليل']])}</div>`},
+occ(){return `<div class="row">${fld('occ.persons','أقصى عدد أفراد في نفس الوقت','80',{num:1})}${fld('occ.seats','عدد الكراسي','56',{num:1})}</div><span class="lbl">التدخين</span><div class="pills">${chips('occ.smoking',[['no','ممنوع'],['part','منطقة محددة'],['yes','مسموح']])}</div><span class="lbl">ساعات التشغيل في اليوم</span><div class="pills">${chips('occ.hours',[['<8','أقل من 8'],['8-12','8 – 12'],['12-18','12 – 18'],['24','24 ساعة']])}</div>`},
+kit(){return tiles('kit.equip',EQUIP,true)+`<span class="lbl">الوقود</span><div class="pills">${chips('kit.fuel',[['natgas','غاز طبيعي'],['lpg','أنبوبة'],['elec','كهرباء'],['charcoal','فحم']])}</div>
+ <div class="row" style="margin-top:26px">${fld('kit.hood','طول الهود المتوقع (سم)','210',{num:1})}${fld('kit.burners','عدد الشعلات','6',{num:1})}${fld('kit.meals','وجبات في اليوم','300',{num:1})}</div>${S.kit.equip.includes('shisha')?`<div class="row" style="margin-top:22px">${fld('kit.shisha','عدد رؤوس الشيشة','8',{num:1})}</div>`:''}<span class="lbl">المطبخ في آخر دور؟</span><div class="pills">${chips('kit.top',[['yes','آه، تحته السطح'],['no','لأ، فوقه أدوار']])}</div><div class="row" style="margin-top:22px">${fld('kit.roofDist','المسافة لحد السطح (م)','9',{num:1})}</div><span class="lbl">تصريف الشفط المسموح</span><div class="pills">${chips('kit.discharge',[['roof','فوق السطح'],['side','واجهة جانبية'],['no','مش متاح']])}</div><span class="lbl">فيه هود أو دكت قديم؟</span><div class="pills">${chips('kit.existing',[['none','لأ'],['hood','هود موجود'],['duct','دكت موجود'],['both','الاتنين']])}</div>`},
+hvac(){return tiles('hvac.systems',HV,true)+`<span class="lbl">مستوى التشطيب</span><div class="pills">${chips('hvac.level',[['eco','اقتصادي'],['mid','متوسط'],['lux','فاخر']])}</div><span class="lbl">حساسية الصوت</span><div class="pills">${chips('hvac.noise',[['low','عادية'],['high','عالية (عيادة / مكتب)']])}</div><span class="lbl">فيه تكييف قديم؟</span><div class="pills">${chips('hvac.existing',[['none','لأ'],['split','سبليت موجود'],['duct','دكت موجود'],['other','نظام تاني']])}</div>`},
+vent(){return `<div class="grid">${VENT_IDS.map((id,i)=>{const on=S.vent.includes(id);return `<button class="tile ${on?'on':''}" data-multi="vent" data-v="${id}">${ic(VENT[i][0])}<span>${VLBL[id]}</span></button>`}).join('')}</div>`},
+svc(){return `<span class="lbl" style="margin-top:0">الكهربا</span><div class="pills">${chips('svc.power',[['1p','فاز واحد'],['3p','3 فاز'],['unknown','مش عارف']])}</div><div class="row" style="margin-top:18px">${fld('svc.kw','الحمل المتاح (كيلوواط) إن وُجد','',{num:1})}</div>
+ <span class="lbl">مكان الوحدة الخارجية</span><div class="pills">${chips('svc.outdoor',[['roof','سطح'],['balcony','بلكونة'],['facade','واجهة'],['yard','حوش / أرض'],['none','مفيش مكان']])}</div>
+ <span class="lbl">مواسير تصريف ومياه</span><div class="pills">${chips('svc.water',[['ok','متاح قريب'],['need','محتاج مد'],['no','مش متاح']])}</div>
+ <span class="lbl">مسقط دكت (شافت) رأسي</span><div class="pills">${chips('svc.shaft',[['yes','موجود'],['no','مفيش']])}</div>
+ <span class="lbl">طلوع السطح</span><div class="pills">${chips('svc.roof',[['easy','سهل'],['hard','صعب (ونش)'],['no','مفيش']])}</div>
+ <span class="lbl">شكاوى جيران / ضوضاء</span><div class="pills">${chips('svc.neighbors',[['low','مفيش مشكلة'],['risk','متوقع شكاوى']])}</div>
+ <div class="row" style="margin-top:26px">${fld('svc.chimney','مسار المدخنة المتاح','مثال: من المطبخ لحد السطح 9 م')}</div>`},
+media(){return `<span class="lbl" style="margin-top:0">الصورة دي بتاعة إيه؟</span><div class="pills">${chips('_pt',PHT,'pill',window._pt||'ceiling')}</div><button class="add" style="margin-top:16px" data-act="photo">+ إضافة صورة (حد أقصى 6)</button><input type="file" id="file" accept="image/*" multiple hidden><div class="photos">${S.photos.map((p,i)=>`<div><img src="${p.d}" alt="${phl(p.t)}"><em>${phl(p.t)}</em><button data-delphoto="${i}">×</button></div>`).join('')}</div><span class="lbl">ملاحظات</span><textarea class="in" id="notes" data-k="notes" placeholder="أي حاجة مهمة: أعمدة، كمرات، ماسورة، اشتراطات العميل…">${esc(S.notes)}</textarea>`},
+review(){return report()}};
+const fldIn=(k,l)=>`<label>${l}<span style="opacity:.6"> م²</span></label><input class="in num" inputmode="decimal" data-num="1" data-k="${k}" id="${k.replace('.','-')}" value="${esc(get(S,k))}" placeholder="0">`;
+function calcPct(o){const keep=S;S=o;let p;try{p=pct()}catch(e){p=0}S=keep;return p}
+function derived(){return{totalFloorAreaM2:totalArea(),roomsAreaM2:+S.rooms.reduce((a,r)=>a+roomArea(r),0).toFixed(1),glazingM2:glassTotal(),glazingPctOfFloor:totalArea()?+(glassTotal()/totalArea()*100).toFixed(1):null,persons:n(S.occ.persons),completeness:pct()}}
+function exportJSON(){const o=JSON.parse(JSON.stringify(S));delete o.photos;o.photoCount=S.photos.length;o.photoTags=S.photos.map(p=>p.t);o.rooms=o.rooms.map(r=>({...r,areaM2:+roomArea(r).toFixed(2)}));return {schema:'sevenair-survey/1',exportedAt:new Date().toISOString(),...o,derived:derived(),missing:missing()}}
+function report(){const d=derived(),m=missing(),kv=(a)=>a.filter(x=>x[1]!==''&&x[1]!=null).map(([k,v])=>`<div><span>${k}</span><b>${esc(v)}</b></div>`).join('');
+ const L=(k,map)=>map[k]||'';const yn2={yes:'فيه',no:'مفيش',unk:'مش عارف'};const yn={yes:'موجود',no:'مفيش',easy:'سهل',hard:'صعب',ok:'متاح قريب',need:'محتاج مد',low:'عادية',risk:'متوقع شكاوى'};
+ const sysn=S.hvac.systems.map(x=>LBL[x]).join('، ');
+ return `<div class="stage"><div class="eyebrow">ملف المعاينة جاهز</div><h1>تمام. ده <em>ملف العميل.</em></h1>
+ <div class="sheet" id="sheet"><div class="ref"><div class="logo">7 SEVEN AIR<i>HVAC</i></div><div style="text-align:left;font-size:12.5px;color:#6B7690;direction:ltr">${esc(S.id)}<br>${new Date(S.created).toLocaleDateString('ar-EG',{day:'numeric',month:'long',year:'numeric'})}</div></div>
+ <div style="font-size:13px;color:#6B7690">تقرير معاينة موقع</div><h2>${esc(S.client.name||'—')}</h2><div style="color:#6B7690">${esc(S.client.address)}</div>
+ <div class="kpis"><div class="kpi"><b>${d.totalFloorAreaM2||'—'}</b><span>إجمالي المساحة م²</span></div><div class="kpi"><b>${S.rooms.length||'—'}</b><span>عدد الفراغات</span></div><div class="kpi"><b>${d.persons||'—'}</b><span>أقصى أفراد</span></div><div class="kpi"><b>${d.glazingM2||'—'}</b><span>زجاج م²</span></div></div>
+ <div class="sec"><h4>المكان</h4><div class="kv">${kv([['النشاط',LBL[S.proj.type]],['الحالة',{bare:'على الطوب',finish:'في التشطيب',running:'شغال',reno:'تجديد'}[S.proj.status]],['التواصل',S.client.phone],['المعاين',S.client.surveyor]])}</div></div>
+ <div class="sec"><h4>الأدوار</h4><div class="kv">${S.floors.map(f=>kv([[f.name||'دور',`${f.area||'؟'} م² · ارتفاع ${f.h||'؟'} م · ${LBL[f.ceil]||'؟'}`]])).join('')}</div></div>
+ ${S.rooms.length?`<div class="sec"><h4>المسقط</h4>${S.floors.map((f,i)=>S.rooms.some(r=>String(r.floor)===String(i)&&roomArea(r)>0)?`<div class="planbox"><div class="cap"><span>${esc(f.name||'')}</span></div>${planSVG(String(i))}</div>`:'').join('')}</div>`:''}
+ <div class="sec"><h4>الأحمال والإشغال</h4><div class="kv">${kv([['الواجهة الرئيسية',{N:'شمال',E:'شرق',S:'جنوب',W:'غرب'}[S.proj.facade]],['زجاج (ش/ج/ش/غ)',[S.glass.N,S.glass.S,S.glass.E,S.glass.W].map(x=>x||0).join(' / ')+' م²'],['أفراد / كراسي',(S.occ.persons||'؟')+' / '+(S.occ.seats||'؟')],['التدخين',{no:'ممنوع',part:'منطقة محددة',yes:'مسموح'}[S.occ.smoking]],['ساعات التشغيل',S.occ.hours]])}</div></div>
+ <div class="sec"><h4>التكييف والتهوية</h4><div class="kv">${kv([['أنظمة التكييف',sysn],['مستوى التشطيب',{eco:'اقتصادي',mid:'متوسط',lux:'فاخر'}[S.hvac.level]],['التهوية',S.vent.map(v=>VLBL[v]).join('، ')],['معدات المطبخ',S.kit.equip.map(x=>LBL[x]).join('، ')],['الوقود',{natgas:'غاز طبيعي',lpg:'أنبوبة',elec:'كهرباء',charcoal:'فحم'}[S.kit.fuel]],['الشعلات / الوجبات',S.kit.burners||S.kit.meals?(S.kit.burners||'؟')+' / '+(S.kit.meals||'؟'):''],['تصريف الشفط',{roof:'فوق السطح',side:'واجهة جانبية',no:'مش متاح'}[S.kit.discharge]],['المسافة للسطح',S.kit.roofDist&&S.kit.roofDist+' م']])}</div></div>
+ <div class="sec"><h4>المبنى والوصول</h4><div class="kv">${kv([['الهيكل',{rc:'خرسانة مسلحة',steel:'هيكل حديد',mixed:'مختلط'}[S.bld.struct]],['عمق الكمرات',S.bld.beam&&S.bld.beam+' سم'],['الرشاشات',yn2[S.bld.sprk]],['أسانسير',yn2[S.bld.lift]],['مواعيد الشغل',{any:'أي وقت',night:'بالليل',limited:'محدودة'}[S.bld.hours]],['التصريح',{none:'مش مطلوب',assoc:'اتحاد ملاك',mall:'إدارة المبنى'}[S.bld.permit]],['موافقة المالك',{ok:'موافق',no:'رافض',unk:'لسه'}[S.bld.landlord]]])}</div></div>
+ <div class="sec"><h4>القرار والتوقيت</h4><div class="kv">${kv([['البدء',{now:'عاجل',month:'خلال شهر',q:'1–3 شهور',study:'بيدرس'}[S.proj.timeline]],['الميزانية',S.proj.budget&&S.proj.budget+' ألف ج.م'],['صاحب القرار',{owner:'العميل',consult:'استشاري',gc:'مقاول عام',landlord:'المالك'}[S.client.decider]]])}</div></div>
+ <div class="sec"><h4>الخدمات</h4><div class="kv">${kv([['الكهربا',{'1p':'فاز واحد','3p':'3 فاز',unknown:'غير محدد'}[S.svc.power]],['الحمل المتاح',S.svc.kw&&S.svc.kw+' كيلوواط'],['الوحدة الخارجية',{roof:'سطح',balcony:'بلكونة',facade:'واجهة',yard:'حوش',none:'مفيش مكان'}[S.svc.outdoor]],['التصريف',yn[S.svc.water]],['شافت رأسي',yn[S.svc.shaft]],['السطح',yn[S.svc.roof]],['الجيران',yn[S.svc.neighbors]],['المدخنة',S.svc.chimney]])}</div></div>
+ ${S.notes?`<div class="sec"><h4>ملاحظات</h4><div style="font-size:15.5px;line-height:1.8;white-space:pre-wrap">${esc(S.notes)}</div></div>`:''}
+ ${S.photos.length?`<div class="sec"><h4>صور الموقع</h4><div class="photos">${S.photos.map(p=>`<div><img src="${p.d}" alt="${phl(p.t)}"><em>${phl(p.t)}</em></div>`).join('')}</div></div>`:''}
+ ${m.length?`<div class="miss"><b>لسه ناقص عشان الحسابات تكمل:</b> ${m.join('، ')}</div>`:`<div class="miss"><b>البيانات كاملة.</b> جاهزة للتصميم والمقايسة.</div>`}
+ <div style="margin-top:22px;font-size:12px;color:#6B7690;line-height:1.7">الأرقام دي مدخلات معاينة مبدئية وليست تصميمًا نهائيًا. التصميم والكميات بتتراجع من مهندس قبل التنفيذ.</div></div>
+ <div class="actions"><button class="btn p" style="flex:none" data-act="pdf">تحميل تقرير العميل PDF</button><button class="btn g" data-act="copy">نسخ بيانات المحرك</button><button class="btn g" data-act="dl">تحميل JSON</button><button class="btn g" data-act="home">الرئيسية</button></div><div id="cpy"></div></div>`}
+/* ---------- render + events ---------- */
+function render(){drawRing();const m=$('#main');
+ if(view==='home'){m.innerHTML=V.home();return}
+ const st=STEPS[step],idx=live().findIndex(s=>s.id===st.id),L=live();
+ let h=`<div class="stage" key="${st.id}">`;
+ if(st.id!=='review'){h+=`<div class="eyebrow" style="direction:ltr;text-align:right">${String(idx+1).padStart(2,'0')} / ${String(L.length).padStart(2,'0')}</div><h1>${st.t}</h1>${st.s?`<p class="sub">${st.s}</p>`:''}${V[st.id]()}</div>`}else h=V.review();
+ const last=st.id==='review';
+ m.innerHTML=h+(last?'':`<div class="cta"><div class="in2"><button class="btn g" data-act="back">${idx===0?'الرئيسية':'رجوع'}</button><button class="btn p" data-act="next">${idx===L.length-2?'عرض الملف':'التالي'}</button></div></div>`);
+ if(last)m.insertAdjacentHTML('beforeend','');window.scrollTo({top:0,behavior:'instant'})}
+function go(d){const L=live();let i=L.findIndex(s=>s.id===STEPS[step].id)+d;if(i<0){view='home';refreshList();render();return}i=Math.min(i,L.length-1);step=STEPS.indexOf(L[i]);render();snap()}
+function toast(t){document.querySelectorAll('.toast').forEach(e=>e.remove());const e=document.createElement('div');e.className='toast';e.textContent=t;document.body.appendChild(e);setTimeout(()=>e.remove(),2200)}
+document.addEventListener('input',e=>{const t=e.target,k=t.dataset.k;if(!k)return;let v=t.value;if(t.dataset.num){const nv=norm(v);if(nv!==v){t.value=nv;v=nv}}set(S,k,v);queueSave();drawRing();
+ if(k.startsWith('rooms.')){const p=$('#plan');if(p)p.innerHTML=planSVG(window._pf??'0')}
+ const h=t.closest('.card')?.querySelector('h3 span');if(h&&/\.name$/.test(k))h.textContent=v||'—'});
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const D=b.dataset;
+ if(D.pick){if(D.pick==='_pf'){window._pf=D.v;render();return}if(D.pick==='_pt'){window._pt=D.v;render();return}set(S,D.pick,get(S,D.pick)===D.v&&D.pick!=='proj.type'?'':D.v);queueSave();render();return}
+ if(D.multi){const a=get(S,D.multi);const i=a.indexOf(D.v);i<0?a.push(D.v):a.splice(i,1);queueSave();render();return}
+ if(D.open){const o=saved.find(x=>x.id===D.open);if(o){S=dm(fresh(),o);S.photos=(S.photos||[]).map(p=>typeof p==='string'?{d:p,t:'other'}:p);view='survey';step=0;render()}return}
+ if(D.delfloor!==undefined){S.floors.splice(+D.delfloor,1);S.rooms.forEach(r=>{if(+r.floor>=S.floors.length)r.floor='0'});queueSave();render();return}
+ if(D.delroom!==undefined){S.rooms.splice(+D.delroom,1);queueSave();render();return}
+ if(D.delphoto!==undefined){S.photos.splice(+D.delphoto,1);queueSave();render();return}
+ const a=D.act;if(!a)return;
+ if(a==='new'){S=fresh();view='survey';step=0;queueSave();render()}
+ if(a==='next')go(1);if(a==='back')go(-1);
+ if(a==='home'){view='home';await refreshList();render()}
+ if(a==='addfloor'){S.floors.push({name:'الدور '+(S.floors.length+1),area:'',h:'',ceil:'',voidH:'',cols:''});queueSave();render()}
+ if(a==='addroom'){S.rooms.push({name:'',type:'hall',floor:'0',l:'',w:''});queueSave();render()}
+ if(a==='photo'){if(S.photos.length>=6){toast('الحد الأقصى 6 صور');return}$('#file').click()}
+ if(a==='copy'){const j=JSON.stringify(exportJSON(),null,2);let ok=false;try{await navigator.clipboard.writeText(j);ok=true}catch(x){}
+  if(ok)toast('اتنسخت. ابعتها لـ Claude');else{$('#cpy').innerHTML=`<textarea class="cpy" readonly>${esc(j)}</textarea>`;const t=$('.cpy');t.focus();t.select();toast('حدد وانسخ يدويًا')}}
+ if(a==='pdf'){toast('بجهز التقرير…');try{const blob=await buildPDF();const dl=await claude.use('downloads');if(dl){await dl.save({filename:'SevenAir-HVAC-Survey-'+S.id+'.pdf',data:blob});toast('اتحمل التقرير')}else toast('التحميل غير متاح هنا')}catch(x){console.error(x);toast('حصلت مشكلة في التقرير')}}
+ if(a==='dl'){try{const dl=await claude.use('downloads');if(dl){await dl.save({filename:S.id+'.json',data:JSON.stringify(exportJSON(),null,2)});toast('اتحمل')}else toast('التحميل غير متاح هنا، استخدم النسخ')}catch(x){toast('اتلغى التحميل')}}});
+document.addEventListener('change',e=>{if(e.target.id!=='file')return;[...e.target.files].slice(0,6-S.photos.length).forEach(f=>{const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const c=document.createElement('canvas'),s=Math.min(1,520/Math.max(im.width,im.height));c.width=im.width*s;c.height=im.height*s;c.getContext('2d').drawImage(im,0,0,c.width,c.height);S.photos.push({d:c.toDataURL('image/jpeg',.62),t:window._pt||'ceiling'});queueSave();render()};im.src=r.result};r.readAsDataURL(f)});e.target.value=''});
+(async function boot(){S=fresh();
+ const hot=window.claude?.hot;const start=d=>{if(d&&d.S){S=d.S;view=d.view||'home';step=d.step||0}render()};
+ render();await initStore();await refreshList();
+ if(hot?.ready)hot.ready(d=>start(d));})();
+</script>
+<style>
+/* depth pass: glass, spotlight, flow field, 3D */
+#air{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;opacity:.9}
+.app{position:relative;z-index:1}
+h1{background:linear-gradient(180deg,#fff 30%,#9FB2D6);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+h1 em{background:linear-gradient(120deg,#9DBBFF,#2F6BFF 80%);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.tile,.card,.planbox,.list .it{background:linear-gradient(160deg,rgba(255,255,255,.055),rgba(255,255,255,.012)) padding-box,linear-gradient(155deg,rgba(255,255,255,.26),rgba(255,255,255,.05) 35%,rgba(255,255,255,.02) 65%,rgba(120,160,255,.28)) border-box;border:1px solid transparent;backdrop-filter:blur(16px) saturate(130%);-webkit-backdrop-filter:blur(16px) saturate(130%);box-shadow:0 1px 0 rgba(255,255,255,.07) inset,0 24px 60px -34px rgba(0,0,0,.9)}
+.tile{overflow:hidden;min-height:128px;--mx:50%;--my:0%}
+.tile::before{content:"";position:absolute;inset:0;background:radial-gradient(260px circle at var(--mx) var(--my),rgba(120,165,255,.22),transparent 60%);opacity:0;transition:opacity .3s;pointer-events:none}
+.tile:hover::before{opacity:1}
+.tile svg{width:38px;height:38px;stroke-width:1.2}
+.tile.on svg{filter:drop-shadow(0 0 10px rgba(130,170,255,.9))}
+.tile:active{transform:scale(.97)}
+.tile.on{background:linear-gradient(160deg,rgba(47,107,255,.34),rgba(47,107,255,.06)) padding-box,linear-gradient(155deg,#B8CCFF,#2F6BFF 55%,#1B3FA8) border-box;box-shadow:0 0 0 1px rgba(47,107,255,.35),0 30px 70px -26px rgba(47,107,255,.9)}
+.pill{backdrop-filter:blur(12px);transition:.25s cubic-bezier(.2,.8,.2,1)}.pill:active{transform:scale(.95)}
+.pill.on{box-shadow:0 8px 30px -8px rgba(255,255,255,.5)}
+.stage>*{animation:in .7s cubic-bezier(.2,.8,.2,1) both}
+.stage>*:nth-child(2){animation-delay:.06s}.stage>*:nth-child(3){animation-delay:.12s}.stage>*:nth-child(4){animation-delay:.18s}.stage>*:nth-child(5){animation-delay:.24s}
+.grid .tile{animation:in .6s cubic-bezier(.2,.8,.2,1) both}
+.grid .tile:nth-child(2){animation-delay:.05s}.grid .tile:nth-child(3){animation-delay:.1s}.grid .tile:nth-child(4){animation-delay:.15s}.grid .tile:nth-child(5){animation-delay:.2s}.grid .tile:nth-child(6){animation-delay:.25s}.grid .tile:nth-child(7){animation-delay:.3s}.grid .tile:nth-child(8){animation-delay:.35s}
+.blk{animation:rise .8s cubic-bezier(.2,.8,.2,1) both;transform-box:fill-box;transform-origin:50% 100%}
+@keyframes rise{from{opacity:0;transform:translateY(22px) scaleY(.6)}to{opacity:1;transform:none}}
+.heroviz{position:absolute;inset:auto auto 0 0;width:min(620px,92%);pointer-events:none;opacity:.95;z-index:-1;top:6vh}
+.floaty{animation:fl 7s ease-in-out infinite}
+@keyframes fl{50%{transform:translateY(-12px)}}
+.hero{position:relative;min-height:62vh}
+@media(max-width:760px){.heroviz{position:relative;top:0;width:100%;margin-bottom:6px;z-index:0}}
+.cta{background:none}
+.cta .in2{max-width:620px;padding:9px;border-radius:999px;background:rgba(18,24,33,.62);backdrop-filter:blur(22px) saturate(140%);-webkit-backdrop-filter:blur(22px) saturate(140%);border:1px solid rgba(255,255,255,.12);box-shadow:0 30px 80px -20px #000,0 1px 0 rgba(255,255,255,.1) inset}
+.btn{height:54px}
+.btn.p{background:linear-gradient(180deg,#fff,#DCE5F5)}
+.top .brand b{text-shadow:0 0 24px rgba(80,130,255,.9)}
+.planbox{background:linear-gradient(180deg,rgba(11,16,24,.9),rgba(8,11,16,.9)) padding-box,linear-gradient(155deg,rgba(255,255,255,.2),rgba(120,160,255,.25)) border-box}
+input.in:focus{box-shadow:0 1px 0 var(--acc2),0 14px 24px -18px var(--acc)}
+</style>
+<script>
+(function(){const cv=document.createElement('canvas');cv.id='air';document.body.prepend(cv);const x=cv.getContext('2d');let W,H,P=[],t=0;const rm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+ function size(){const r=devicePixelRatio||1;W=cv.width=innerWidth*r;H=cv.height=innerHeight*r;x.setTransform(r,0,0,r,0,0);W/=r;H/=r}
+ addEventListener('resize',size);size();const N=Math.min(120,Math.round(innerWidth/9));for(let i=0;i<N;i++)P.push({x:Math.random()*innerWidth,y:Math.random()*innerHeight,a:Math.random()});
+ function fieldA(px,py){return Math.sin(px*.0034+t*.22)+Math.cos(py*.0046-t*.17)+Math.sin((px+py)*.0021+t*.1)}
+ function frame(){t+=.016;x.globalCompositeOperation='destination-out';x.fillStyle='rgba(0,0,0,.055)';x.fillRect(0,0,W,H);x.globalCompositeOperation='lighter';
+  for(const p of P){const a=fieldA(p.x,p.y)*1.1,vx=-(1.1+Math.cos(a)*.9),vy=Math.sin(a)*.8,nx=p.x+vx,ny=p.y+vy;x.strokeStyle=`rgba(${90+p.a*60|0},${140+p.a*50|0},255,${.08+p.a*.2})`;x.lineWidth=.6+p.a*1.1;x.beginPath();x.moveTo(p.x,p.y);x.lineTo(nx,ny);x.stroke();p.x=nx;p.y=ny;if(p.x<-20||p.y<-20||p.y>H+20){p.x=W+10;p.y=Math.random()*H}}
+  requestAnimationFrame(frame)}
+ if(!rm)requestAnimationFrame(frame);
+ document.addEventListener('pointermove',e=>{const tl=e.target.closest&&e.target.closest('.tile');if(!tl)return;const r=tl.getBoundingClientRect();tl.style.setProperty('--mx',(e.clientX-r.left)+'px');tl.style.setProperty('--my',(e.clientY-r.top)+'px')});
+})();
+</script>
+<style>
+.ghost{position:absolute;top:2vh;right:-1vw;font:200 clamp(110px,26vw,330px)/1 var(--disp);letter-spacing:.06em;direction:ltr;color:transparent;-webkit-text-stroke:1px rgba(150,185,255,.22);background:linear-gradient(180deg,rgba(150,185,255,.16),transparent 70%);-webkit-background-clip:text;background-clip:text;z-index:-2;pointer-events:none;user-select:none}
+.air{fill:#CFE0FF;opacity:0;animation:airup 3.2s ease-out infinite}
+@keyframes airup{0%{opacity:0;transform:translateY(0)}25%{opacity:.95}100%{opacity:0;transform:translateY(-34px)}}
+#pdfroot{position:absolute;left:-12000px;top:0;width:794px}
+.pg{width:794px;height:1123px;position:relative;overflow:hidden;direction:rtl;font-family:'IBM Plex Sans Arabic',sans-serif;background:#F6F8FC;color:#0A1226;padding:54px 56px 70px}
+.pg *{box-sizing:border-box}
+.pg .hd{display:flex;justify-content:space-between;align-items:center;padding-bottom:16px;border-bottom:1px solid #D5DCEA;margin-bottom:26px}
+.pg .lg{direction:ltr;font:600 17px 'Alexandria';letter-spacing:.24em}.pg .lg i{font:300 10px 'Alexandria';letter-spacing:.4em;color:#2F6BFF;font-style:normal;margin-left:10px}
+.pg .ft{position:absolute;bottom:26px;left:56px;right:56px;display:flex;justify-content:space-between;font-size:11px;color:#7A869E;direction:ltr}
+.pg h2{font:300 34px/1.2 'Alexandria';margin:0 0 6px}.pg h5{font:600 12.5px 'IBM Plex Sans Arabic';color:#2F6BFF;margin:24px 0 10px}
+.pg .k4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}.pg .k{background:#fff;border:1px solid #DFE5F1;border-radius:16px;padding:14px 16px}.pg .k b{display:block;font:300 28px 'Alexandria';direction:ltr;text-align:right}.pg .k span{font-size:11.5px;color:#6F7B94}
+.pg table{width:100%;border-collapse:collapse;font-size:13px}.pg th{font-weight:500;color:#6F7B94;text-align:right;padding:8px 6px;border-bottom:1px solid #CBD3E4;font-size:11.5px}.pg td{padding:9px 6px;border-bottom:1px solid #E4E9F3}
+.pg .kvg{display:grid;grid-template-columns:1fr 1fr;gap:0 26px}.pg .kvg div{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #E4E9F3;font-size:13px}.pg .kvg span{color:#6F7B94}.pg .kvg b{font-weight:500}
+.pg .dk{background:#050B1E;border-radius:22px;padding:10px;margin:8px 0 14px}.pg .dk svg{width:100%;height:auto}.pg .cap{color:#8FA3C9;font-size:11px;padding:4px 10px 0;letter-spacing:.06em}
+.pg .cov{position:absolute;inset:0;background:radial-gradient(900px 600px at 70% 20%,#12307A,transparent 65%),radial-gradient(700px 500px at 0% 100%,#0A1A4D,transparent 60%),#040814;color:#fff;padding:60px}
+.pg .cov .gh{position:absolute;top:150px;right:30px;font:200 250px/1 'Alexandria';letter-spacing:.06em;direction:ltr;color:transparent;-webkit-text-stroke:1.5px rgba(150,185,255,.25)}
+.pg .ph{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.pg .ph div{position:relative;aspect-ratio:1;border-radius:14px;overflow:hidden;border:1px solid #D5DCEA}.pg .ph img{width:100%;height:100%;object-fit:cover}.pg .ph em{position:absolute;bottom:0;left:0;right:0;padding:14px 8px 6px;background:linear-gradient(transparent,rgba(0,0,0,.75));color:#fff;font-size:11px;font-style:normal}
+.pg .bar{height:8px;background:#E0E6F2;border-radius:6px;overflow:hidden;margin:8px 0}.pg .bar i{display:block;height:100%;background:linear-gradient(90deg,#2F6BFF,#8BADFF)}
+.pg .sig{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:40px}.pg .sig div{border-top:1px solid #8693AD;padding-top:8px;font-size:12px;color:#6F7B94}
+.pg .dis{font-size:11px;color:#7A869E;line-height:1.8;margin-top:22px}
+
+@media(min-width:900px) and (orientation:landscape){
+.app{max-width:1360px;padding:0 56px}
+.cta .in2{max-width:820px}
+.hero{min-height:calc(100vh - 230px);display:flex;flex-direction:column;justify-content:center;padding-top:0}
+.hero>*:not(.heroviz){max-width:46%}
+.heroviz{width:52%;top:50%;bottom:auto;left:0;transform:translateY(-52%)}
+.hero h1{font-size:clamp(54px,6.4vw,88px)}
+.meta b{font-size:40px}
+.grid{gap:16px}
+.tile{min-height:150px}
+.sticky{top:88px}
+.split.plan{gap:48px}
+}
+@media(min-width:1200px) and (orientation:landscape){.app{padding:0 80px}.hero>*:not(.heroviz){max-width:44%}}
+@media(min-width:900px) and (orientation:landscape){.ghost{display:none}}
+</style>
+<div id="pdfroot"></div>
+<script>
+const yn2={yes:'فيه',no:'مفيش',unk:'مش عارف'};
+async function buildPDF(){
+ const d=derived(),m=missing(),L=(arr,v)=>(arr.find(x=>x[0]===v)||[])[1]||'',date=new Date(S.created).toLocaleDateString('ar-EG',{day:'numeric',month:'long',year:'numeric'});
+ const kv=a=>`<div class="kvg">${a.filter(x=>x[1]!==''&&x[1]!=null&&x[1]!==false).map(([k,v])=>`<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>`;
+ const withRooms=S.floors.map((f,i)=>({f,i,rs:roomsOf(i)})).filter(x=>x.rs.length);
+ const hd=n=>`<div class="hd"><div class="lg">7 SEVEN AIR<i>HVAC</i></div><div style="font-size:12px;color:#6F7B94">${esc(S.client.name||'')} · ${esc(S.id)}</div></div>`;
+ const pages=[];
+ /* cover */
+ const demo=isoSVG(S.rooms.length?(withRooms[0]?withRooms[0].rs:[]):[{type:'hall',name:'',l:10,w:6.5},{type:'bar',name:'',l:5,w:3.5}],n(S.floors[0]?.h)||3.6,false,false);
+ pages.push(`<div class="pg" style="padding:0"><div class="cov"><div class="gh">HVAC</div>
+  <div style="direction:ltr;font:600 22px 'Alexandria';letter-spacing:.3em;position:relative">7 SEVEN AIR<span style="font:300 12px 'Alexandria';letter-spacing:.55em;color:#9DBBFF;margin-left:14px">HVAC</span></div>
+  <div style="position:absolute;top:250px;left:40px;right:40px">${demo}</div>
+  <div style="position:absolute;bottom:200px;right:60px;left:60px"><div style="font:400 14px 'IBM Plex Sans Arabic';color:#9DBBFF;margin-bottom:12px">تقرير معاينة موقع</div>
+  <div style="font:200 58px/1.15 'Alexandria';margin-bottom:10px">${esc(S.client.name||'—')}</div><div style="font:300 17px 'IBM Plex Sans Arabic';color:#B8C6E3">${esc(S.client.company||'')} ${S.client.company&&S.client.address?'·':''} ${esc(S.client.address||'')}</div></div>
+  <div style="position:absolute;bottom:56px;right:60px;left:60px;display:flex;justify-content:space-between;direction:ltr;font:300 12px 'Alexandria';letter-spacing:.18em;color:#8FA3C9"><span>${esc(S.id)}</span><span>HVAC SITE SURVEY</span><span style="direction:rtl;letter-spacing:0">${date}</span></div></div></div>`);
+ /* summary */
+ pages.push(`<div class="pg">${hd()}<div style="font-size:12px;color:#6F7B94">الملخص التنفيذي</div><h2>${esc(L(TYPES,S.proj.type)||'المكان')}${S.proj.status?' · '+({bare:'على الطوب',finish:'في التشطيب',running:'شغال',reno:'تجديد'}[S.proj.status]):''}</h2>
+  <div class="k4"><div class="k"><b>${d.totalFloorAreaM2||'—'}</b><span>إجمالي المساحة م²</span></div><div class="k"><b>${S.rooms.length||'—'}</b><span>عدد الفراغات</span></div><div class="k"><b>${d.persons||'—'}</b><span>أقصى عدد أفراد</span></div><div class="k"><b>${d.glazingM2||'—'}</b><span>زجاج م²${d.glazingPctOfFloor?' ('+d.glazingPctOfFloor+'%)':''}</span></div></div>
+  <h5>الأدوار</h5><table><tr><th>الدور</th><th>المساحة</th><th>الارتفاع</th><th>السقف</th><th>الفراغ فوقه</th><th>أعمدة</th></tr>${S.floors.map(f=>`<tr><td>${esc(f.name)}</td><td>${f.area||'؟'} م²</td><td>${f.h||'؟'} م</td><td>${L(CEILS,f.ceil)||'؟'}</td><td>${f.voidH?f.voidH+' سم':'—'}</td><td>${f.cols||'—'}</td></tr>`).join('')}</table>
+  <h5>المطلوب</h5>${kv([['التكييف',S.hvac.systems.map(x=>LBL[x]).join('، ')],['التهوية',S.vent.map(x=>VLBL[x]).join('، ')],['مستوى التشطيب',{eco:'اقتصادي',mid:'متوسط',lux:'فاخر'}[S.hvac.level]],['حساسية الصوت',{low:'عادية',high:'عالية'}[S.hvac.noise]]])}
+  <h5>القرار والتوقيت</h5>${kv([['البدء',{now:'عاجل',month:'خلال شهر',q:'1–3 شهور',study:'بيدرس'}[S.proj.timeline]],['الميزانية',S.proj.budget&&S.proj.budget+' ألف ج.م'],['صاحب القرار',{owner:'العميل',consult:'استشاري',gc:'مقاول عام',landlord:'المالك'}[S.client.decider]],['المعاين',S.client.surveyor]])}
+  <h5>اكتمال بيانات المعاينة</h5><div class="bar"><i style="width:${d.completeness}%"></i></div><div style="font-size:12.5px;color:#4A5876">${d.completeness}% ${m.length?'· ناقص: '+m.join('، '):'· البيانات كاملة'}</div>
+  <div class="ft"><span>SEVEN AIR HVAC</span><span>${esc(S.id)}</span></div></div>`);
+ /* spaces */
+ for(let i=0;i<withRooms.length;i+=1){const grp=withRooms.slice(i,i+1);
+  pages.push(`<div class="pg">${hd()}<div style="font-size:12px;color:#6F7B94">المجسم والفراغات</div><h2>تقسيم المكان</h2>${grp.map(({f,rs})=>`<h5>${esc(f.name||'')}</h5><div class="dk">${isoSVG(rs,n(f.h)||3.4,true,false)}<div class="cap">SCHEMATIC · NOT TO SCALE</div></div><table><tr><th>الفراغ</th><th>النوع</th><th>الأبعاد (م)</th><th>المساحة م²</th></tr>${rs.map(r=>`<tr><td>${esc(r.name||'—')}</td><td>${L(RTYPES,r.type)}</td><td style="direction:ltr;text-align:right">${n(r.l)} × ${n(r.w)}</td><td>${(n(r.l)*n(r.w)).toFixed(1)}</td></tr>`).join('')}</table>`).join('')}<div class="ft"><span>SEVEN AIR HVAC</span><span>${esc(S.id)}</span></div></div>`)}
+ /* systems */
+ pages.push(`<div class="pg">${hd()}<div style="font-size:12px;color:#6F7B94">الاشتراطات</div><h2>المطبخ والمبنى والخدمات</h2>
+  <h5>الإشغال</h5>${kv([['أفراد / كراسي',(S.occ.persons||'؟')+' / '+(S.occ.seats||'؟')],['ساعات التشغيل',S.occ.hours],['التدخين',{no:'ممنوع',part:'منطقة محددة',yes:'مسموح'}[S.occ.smoking]],['الواجهة الرئيسية',{N:'شمال',E:'شرق',S:'جنوب',W:'غرب'}[S.proj.facade]]])}
+  ${hasKitchen()?`<h5>المطبخ</h5>${kv([['المعدات',S.kit.equip.map(x=>LBL[x]).join('، ')],['الوقود',{natgas:'غاز طبيعي',lpg:'أنبوبة',elec:'كهرباء',charcoal:'فحم'}[S.kit.fuel]],['طول الهود',S.kit.hood&&S.kit.hood+' سم'],['الشعلات',S.kit.burners],['وجبات/يوم',S.kit.meals],['رؤوس الشيشة',S.kit.shisha],['المطبخ في آخر دور',{yes:'آه',no:'لأ'}[S.kit.top]],['المسافة للسطح',S.kit.roofDist&&S.kit.roofDist+' م'],['تصريف الشفط',{roof:'فوق السطح',side:'واجهة جانبية',no:'مش متاح'}[S.kit.discharge]]])}`:''}
+  <h5>المبنى والوصول</h5>${kv([['الهيكل',{rc:'خرسانة مسلحة',steel:'هيكل حديد',mixed:'مختلط'}[S.bld.struct]],['عمق الكمرات',S.bld.beam&&S.bld.beam+' سم'],['الدور عن الأرض',S.bld.level],['رشاشات الحريق',yn2[S.bld.sprk]],['أسانسير',yn2[S.bld.lift]],['مواعيد الشغل',{any:'أي وقت',night:'بالليل',limited:'محدودة'}[S.bld.hours]],['التصريح',{none:'مش مطلوب',assoc:'اتحاد ملاك',mall:'إدارة المبنى'}[S.bld.permit]],['موافقة المالك',{ok:'موافق',no:'رافض',unk:'لسه'}[S.bld.landlord]]])}
+  <h5>الكهربا والخدمات</h5>${kv([['الكهربا',{'1p':'فاز واحد','3p':'3 فاز',unknown:'غير محدد'}[S.svc.power]],['الحمل المتاح',S.svc.kw&&S.svc.kw+' كيلوواط'],['الوحدة الخارجية',{roof:'سطح',balcony:'بلكونة',facade:'واجهة',yard:'حوش',none:'مفيش مكان'}[S.svc.outdoor]],['التصريف',{ok:'متاح قريب',need:'محتاج مد',no:'مش متاح'}[S.svc.water]],['شافت رأسي',yn2[S.svc.shaft]],['السطح',{easy:'سهل',hard:'صعب',no:'مفيش'}[S.svc.roof]],['الجيران',{low:'مفيش مشكلة',risk:'متوقع شكاوى'}[S.svc.neighbors]],['المدخنة',S.svc.chimney]])}
+  <div class="ft"><span>SEVEN AIR HVAC</span><span>${esc(S.id)}</span></div></div>`);
+ /* photos + notes + sign */
+ pages.push(`<div class="pg">${hd()}<div style="font-size:12px;color:#6F7B94">التوثيق</div><h2>صور وملاحظات</h2>
+  ${S.photos.length?`<div class="ph">${S.photos.map(p=>`<div><img src="${p.d}"><em>${phl(p.t)}</em></div>`).join('')}</div>`:'<div style="color:#7A869E;font-size:13px">لا توجد صور مرفقة.</div>'}
+  ${S.notes?`<h5>ملاحظات المعاين</h5><div style="font-size:14px;line-height:1.9;white-space:pre-wrap">${esc(S.notes)}</div>`:''}
+  <div class="sig"><div>المعاين${S.client.surveyor?' — '+esc(S.client.surveyor):''}</div><div>العميل</div></div>
+  <div class="dis">هذا التقرير يلخص مدخلات معاينة ميدانية مبدئية. الأحمال والكميات والمقاسات تُحسب وتُراجع هندسيًا قبل التنفيذ، ولا تُعد تصميمًا نهائيًا. الرسم المجسم تخطيطي وليس بمقياس رسم.</div>
+  <div class="ft"><span>SEVEN AIR HVAC</span><span>${esc(S.id)}</span></div></div>`);
+ const root=document.getElementById('pdfroot');root.innerHTML=pages.join('');await (document.fonts?.ready);await new Promise(r=>setTimeout(r,300));
+ const {jsPDF}=window.jspdf,pdf=new jsPDF({unit:'mm',format:'a4',compress:true});const els=[...root.querySelectorAll('.pg')];
+ for(let i=0;i<els.length;i++){const c=await html2canvas(els[i],{scale:2,backgroundColor:null,logging:false,useCORS:true,width:794,height:1123});if(i)pdf.addPage();pdf.addImage(c.toDataURL('image/jpeg',.92),'JPEG',0,0,210,297)}
+ const total=els.length;root.innerHTML='';return pdf.output('blob')}
+window.buildPDF=buildPDF;
+</script>
+</body>
+</html>
