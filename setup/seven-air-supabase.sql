@@ -667,6 +667,8 @@ create table customers (
   unique (sales_id, phone)
 );
 alter table quotes add constraint quotes_customer_fk foreign key (customer_id) references customers(id);
+-- a new quote for a customer the salesperson is already talking to: a revision, so no new first call
+alter table quotes add column revision boolean not null default false;
 create index on quotes (customer_id);
 create index on customers (sales_id, next_at);
 
@@ -3335,7 +3337,7 @@ begin
   insert into quotes (kind, sales_id, customer_name, customer_phone, total, items, sig)
   values (p->>'kind', u.id, nullif(trim(p->>'customer'), ''), nullif(norm_phone(p->>'phone'), ''), coalesce((p->>'total')::numeric, 0), coalesce(p->'items', '[]'), v_sig)
   returning * into q;
-  return jsonb_build_object('id', q.id, 'code', q.code, 'again', false);
+  return jsonb_build_object('id', q.id, 'code', q.code, 'again', false, 'revision', q.revision);
 end $$;
 
 -- The quotes page: whose quotes, which tool, with or without a phone number, and which days.
@@ -3355,11 +3357,11 @@ begin
           from app_users a where a.active and (a.role = 'sales' or exists (select 1 from quotes q where q.sales_id = a.id))) end,
       'counts', (select jsonb_build_object('all', count(*), 'with_phone', count(*) filter (where customer_id is not null), 'no_phone', count(*) filter (where customer_id is null),
           'simple', count(*) filter (where kind = 'simple'), 'd3', count(*) filter (where kind = '3d'), 'jobs', count(*) filter (where installation_id is not null),
-          'called', count(*) filter (where customer_id is not null and called_at is not null)) from base),
+          'called', count(*) filter (where customer_id is not null and (called_at is not null or revision))) from base),
       'items', (select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'code', x.code, 'kind', x.kind, 'customer', x.customer_name, 'phone', x.customer_phone, 'total', x.total,
           'items', x.items, 'sales', b.name, 'at', x.created_at, 'day', (x.created_at at time zone 'Africa/Cairo')::date,
           'installation_id', x.installation_id, 'installation', i.code, 'installation_status', i.status,
-          'has_phone', x.customer_id is not null, 'called', x.called_at is not null, 'customer_id', x.customer_id, 'customer_status', c.status) order by x.created_at desc), '[]')
+          'has_phone', x.customer_id is not null, 'called', x.called_at is not null or x.revision, 'revision', x.revision, 'customer_id', x.customer_id, 'customer_status', c.status) order by x.created_at desc), '[]')
         from shown x join app_users b on b.id = x.sales_id left join installations i on i.id = x.installation_id left join customers c on c.id = x.customer_id)));
 end $$;
 
@@ -3493,7 +3495,7 @@ end $$;
 
 -- ───────────── a quote makes the customer card ─────────────
 create or replace function crm_on_quote() returns trigger language plpgsql security definer set search_path = public as $$
-declare c customers;
+declare c customers; rev boolean := false; closed text[] := array['agreed', 'not_interested', 'no_answer', 'out_of_area', 'cancelled'];
 begin
   if coalesce(new.customer_phone, '') !~ '^\d{7,}$' then
     -- a quote with no phone can never be followed up: Mana and Mohamed hear about it straight away
@@ -3503,15 +3505,26 @@ begin
     end if;
     return new;
   end if;
+  -- the same customer again: if the salesperson is already talking to him (spoke in the last 48 hours and he is still in
+  -- play or agreed, a follow-up is planned, or a first call is still waiting), this quote is a revision. It joins his card
+  -- as it stands, with no new first call. After a refusal, out of area or no answer, a new quote reopens him as before.
+  select * into c from customers where sales_id = new.sales_id and phone = new.customer_phone for update;
+  if c.id is not null then
+    rev := (c.status in ('new', 'thinking', 'agreed')
+        and exists (select 1 from calls k where k.customer_id = c.id and k.outcome = 'answered' and k.started_at > now() - interval '48 hours'))
+      or (c.status = 'thinking' and c.next_at is not null)
+      or exists (select 1 from quotes q where q.customer_id = c.id and q.call_due is not null and q.called_at is null);
+  end if;
   insert into customers (sales_id, name, phone) values (new.sales_id, new.customer_name, new.customer_phone)
   on conflict (sales_id, phone) do update set name = coalesce(excluded.name, customers.name),
-    status = case when customers.status in ('agreed', 'not_interested', 'no_answer', 'out_of_area', 'cancelled') then 'new' else customers.status end,
-    no_answer = case when customers.status in ('agreed', 'not_interested', 'no_answer', 'out_of_area', 'cancelled') then 0 else customers.no_answer end,
-    thinking = case when customers.status in ('agreed', 'not_interested', 'no_answer', 'out_of_area', 'cancelled') then 0 else customers.thinking end,
-    close_note = case when customers.status in ('agreed', 'not_interested', 'no_answer', 'out_of_area', 'cancelled') then null else customers.close_note end
+    status = case when not rev and customers.status = any(closed) then 'new' else customers.status end,
+    no_answer = case when not rev and customers.status = any(closed) then 0 else customers.no_answer end,
+    thinking = case when not rev and customers.status = any(closed) then 0 else customers.thinking end,
+    close_note = case when not rev and customers.status = any(closed) then null else customers.close_note end
   returning * into c;
   new.customer_id := c.id;
-  if not exists (select 1 from app_users where id = new.sales_id and role = 'sales') then return new; end if;
+  new.revision := rev;
+  if rev or not exists (select 1 from app_users where id = new.sales_id and role = 'sales') then return new; end if;
   new.call_due := crm_deadline(coalesce(new.created_at, now()), (crm_rules()->>'first_call_minutes')::int, new.sales_id);
   return new;
 end $$;
@@ -3522,8 +3535,9 @@ begin perform crm_block_check(new.sales_id); return new; end $$;
 create trigger crm_quote_after after insert on quotes for each row execute function crm_after_quote();
 
 -- ───────────── the quote lock: too many quotes nobody called ─────────────
+-- counted per customer: two quotes to one customer waiting for the same call count once
 create or replace function crm_open_quotes(p_user uuid) returns int language sql stable security definer set search_path = public as $$
-  select count(*)::int from quotes where sales_id = p_user and call_due is not null and called_at is null
+  select count(distinct customer_id)::int from quotes where sales_id = p_user and call_due is not null and called_at is null
 $$;
 
 create or replace function crm_gate(p_user uuid) returns jsonb language plpgsql stable security definer set search_path = public as $$
@@ -3776,7 +3790,7 @@ begin
   if c.id is null or not (c.sales_id = u.id or can(u, 'see_money')) then raise exception 'not_found'; end if;
   return crm_row(c) || jsonb_build_object('rules', crm_rules(), 'can_call', c.sales_id = u.id or can(u, 'sales_manager'),
     'quotes', (select coalesce(jsonb_agg(jsonb_build_object('id', q.id, 'code', q.code, 'kind', q.kind, 'total', q.total, 'items', q.items, 'at', q.created_at,
-        'call_due', q.call_due, 'called_at', q.called_at, 'late', q.call_flagged, 'installation_id', q.installation_id, 'installation', i.code) order by q.created_at desc), '[]')
+        'call_due', q.call_due, 'called_at', q.called_at, 'revision', q.revision, 'late', q.call_flagged, 'installation_id', q.installation_id, 'installation', i.code) order by q.created_at desc), '[]')
       from quotes q left join installations i on i.id = q.installation_id where q.customer_id = c.id),
     'calls', (select coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'at', k.started_at, 'seconds', k.seconds, 'guess', k.seconds_guess, 'outcome', k.outcome, 'result', k.result,
         'note', k.note, 'kind', k.kind, 'late', k.late, 'next_at', k.next_at, 'next_kind', k.next_kind, 'by', b.name) order by k.started_at desc), '[]')
@@ -3791,7 +3805,7 @@ create or replace function crm_person_stats(p_user uuid, f date, t date) returns
     'quotes', (select count(*) from quotes q where q.sales_id = p_user and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
     'no_phone', (select count(*) from quotes q where q.sales_id = p_user and q.customer_id is null and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
     'with_phone', (select count(*) from quotes q where q.sales_id = p_user and q.customer_id is not null and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
-    'called', (select count(*) from quotes q where q.sales_id = p_user and q.customer_id is not null and q.called_at is not null and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
+    'called', (select count(*) from quotes q where q.sales_id = p_user and q.customer_id is not null and (q.called_at is not null or q.revision) and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
     'standing', (select coalesce(jsonb_object_agg(st, n), '{}') from (select c.status st, count(*) n from customers c where c.sales_id = p_user
         and exists (select 1 from quotes q where q.customer_id = c.id and (q.created_at at time zone 'Africa/Cairo')::date between f and t) group by c.status) x),
     'not_called', (select count(*) from quotes q where q.sales_id = p_user and q.call_due is not null and q.called_at is null and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
