@@ -895,7 +895,8 @@ begin
     'invoice', case when can(u, 'manage') and i.collected_at is not null and not i.off_system then
       coalesce((select jsonb_build_object('number', v.number, 'sent', v.sent_at is not null) from invoices v where v.installation_id = i.id),
         case when i.collected_at >= timestamptz '2026-12-17 00:00:00+02' then jsonb_build_object('number', null, 'sent', false) end) end,
-    'engineer', (select jsonb_build_object('id', e.id, 'name', e.name) from engineers e where e.id = i.engineer_id));
+    'engineer', (select jsonb_build_object('id', e.id, 'name', e.name) from engineers e where e.id = i.engineer_id),
+    'tickets', (select jsonb_build_object('open', count(*) filter (where t.status <> 'solved'), 'all', count(*)) from service_tickets t where t.installation_id = i.id));
 end $$;
 
 create or replace function installations_list(p_from date default null, p_to date default null, p_view text default 'all') returns jsonb
@@ -908,6 +909,7 @@ begin
       and (p_from is null or i.scheduled_date >= p_from) and (p_to is null or i.scheduled_date <= p_to)
       and case p_view
         when 'open' then i.status not in ('cancelled', 'installed') and i.collected_at is null
+        when 'installed' then i.status = 'installed'
         when 'missing' then cardinality(inst_missing(i)) > 0 and i.status not in ('cancelled', 'installed') and i.collected_at is null
         when 'to_collect' then i.status = 'installed' and i.collected_at is null
         when 'to_activate' then i.collected_at is not null and not exists (select 1 from warranties w where w.installation_id = i.id)
