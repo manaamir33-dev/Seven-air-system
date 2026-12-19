@@ -1278,7 +1278,8 @@ begin
   if exists (select 1 from warranties where installation_id = p_id) then raise exception 'already_active'; end if;
   if i.status <> 'installed' then raise exception 'not_installed'; end if;
   if i.collected_at is null then
-    if not (p_exception and can(u, 'owner')) then raise exception 'collection_first'; end if;
+    -- the exception (warranty before the collection is recorded): Mana or Mohamed
+    if not (p_exception and can(u, 'activate')) then raise exception 'collection_first'; end if;
   end if;
   ph := norm_phone(coalesce(nullif(p_phone, ''), i.customer_phone));
   if length(ph) < 8 then raise exception 'phone_required'; end if;
