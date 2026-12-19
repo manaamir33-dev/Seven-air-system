@@ -802,6 +802,7 @@ create or replace function can(u app_users, what text) returns boolean language 
     when 'distribute' then u.partner_key = 'ibrahim' or u.role = 'owner'
     when 'discount' then u.partner_key = 'mohamed' or u.role = 'owner'
     when 'activate' then u.partner_key = 'mohamed' or u.role = 'owner'
+    when 'warranty_on' then u.partner_key in ('mohamed', 'ibrahim') or u.role = 'owner'   -- turning a warranty on (sending it stays with 'activate')
     when 'owner' then u.role = 'owner'
     when 'sell' then u.role in ('owner', 'partner', 'sales')
     when 'partner' then u.role in ('owner', 'partner') and u.partner_key is not null   -- votes on the reserve
@@ -874,7 +875,7 @@ create or replace function app_me() returns jsonb language plpgsql stable securi
 declare u app_users := me();
 begin
   return jsonb_build_object('id', u.id, 'name', u.name, 'role', u.role, 'partner_key', u.partner_key,
-    'can', (select jsonb_object_agg(w, can(u, w)) from unnest(array['manage', 'see_money', 'collect', 'location_ok', 'distribute', 'discount', 'activate', 'owner', 'sell', 'partner', 'sales_manager', 'techs', 'stock', 'is_sales']) w),
+    'can', (select jsonb_object_agg(w, can(u, w)) from unnest(array['manage', 'see_money', 'collect', 'location_ok', 'distribute', 'discount', 'activate', 'warranty_on', 'owner', 'sell', 'partner', 'sales_manager', 'techs', 'stock', 'is_sales']) w),
     'unread', (select count(*) from notifications where user_id = u.id and read_at is null));
 end $$;
 
@@ -1228,7 +1229,7 @@ $$;
 
 create or replace function warranty_activate(p_id bigint, p_phone text default null, p_exception boolean default false) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare u app_users := must('activate'); i installations; ph text; c text; tk text; w warranties; years int;
+declare u app_users := must('warranty_on'); i installations; ph text; c text; tk text; w warranties; years int;
 begin
   select * into i from installations where id = p_id for update;
   if not found then raise exception 'not_found'; end if;
@@ -1250,6 +1251,10 @@ begin
   if w.owner_exception then
     perform notify(key_ids(array['owner', 'mohamed', 'ibrahim']), 'warranty_no_collection', 'ضمان مفعّل ولم يُسجل التحصيل ' || i.code,
       'سجّلوا التحصيلة خلال ساعة', 'installation', p_id);
+  end if;
+  -- Ibrahim turns it on; the message with the link goes to the customer from Mana or Mohamed only
+  if not can(u, 'activate') then
+    return jsonb_build_object('ok', true, 'sent_by_mgmt', true, 'starts_on', w.starts_on, 'ends_on', w.ends_on, 'years', years, 'customer', i.customer_name, 'installation', i.code);
   end if;
   return jsonb_build_object('ok', true, 'code', c, 'token', tk, 'phone', ph, 'starts_on', w.starts_on, 'ends_on', w.ends_on, 'years', years, 'customer', i.customer_name, 'installation', i.code);
 end $$;
