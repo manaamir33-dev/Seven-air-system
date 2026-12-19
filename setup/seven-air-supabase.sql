@@ -801,8 +801,8 @@ create or replace function can(u app_users, what text) returns boolean language 
     when 'location_ok' then u.partner_key in ('mohamed', 'ibrahim') or u.role = 'owner'
     when 'distribute' then u.partner_key = 'ibrahim' or u.role = 'owner'
     when 'discount' then u.partner_key = 'mohamed' or u.role = 'owner'
-    when 'activate' then u.partner_key = 'mohamed' or u.role = 'owner'
-    when 'warranty_on' then u.partner_key in ('mohamed', 'ibrahim') or u.role = 'owner'   -- turning a warranty on (sending it stays with 'activate')
+    when 'activate' then u.partner_key = 'mohamed' or u.role = 'owner'                 -- changing the customer on a job
+    when 'warranty_on' then u.partner_key in ('mohamed', 'ibrahim') or u.role = 'owner'   -- the warranty: turn it on, send the message, outside certificates
     when 'owner' then u.role = 'owner'
     when 'sell' then u.role in ('owner', 'partner', 'sales')
     when 'partner' then u.role in ('owner', 'partner') and u.partner_key is not null   -- votes on the reserve
@@ -1252,15 +1252,11 @@ begin
     perform notify(key_ids(array['owner', 'mohamed', 'ibrahim']), 'warranty_no_collection', 'ضمان مفعّل ولم يُسجل التحصيل ' || i.code,
       'سجّلوا التحصيلة خلال ساعة', 'installation', p_id);
   end if;
-  -- Ibrahim turns it on; the message with the link goes to the customer from Mana or Mohamed only
-  if not can(u, 'activate') then
-    return jsonb_build_object('ok', true, 'sent_by_mgmt', true, 'starts_on', w.starts_on, 'ends_on', w.ends_on, 'years', years, 'customer', i.customer_name, 'installation', i.code);
-  end if;
   return jsonb_build_object('ok', true, 'code', c, 'token', tk, 'phone', ph, 'starts_on', w.starts_on, 'ends_on', w.ends_on, 'years', years, 'customer', i.customer_name, 'installation', i.code);
 end $$;
 
 create or replace function warranty_new_code(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
-declare u app_users := must('activate'); w warranties; c text := new_code(); i installations;
+declare u app_users := must('warranty_on'); w warranties; c text := new_code(); i installations;
 begin
   select * into w from warranties where installation_id = p_id for update;
   if not found then raise exception 'not_found'; end if;
@@ -1271,10 +1267,10 @@ begin
     'years', extract(year from age(w.ends_on, w.starts_on))::int, 'customer', i.customer_name, 'installation', i.code);
 end $$;
 
--- Mohamed or Mana: a warranty certificate for a job that never went through the system (an old customer, or money
+-- Mana, Mohamed or Ibrahim: a warranty certificate for a job that never went through the system (an old customer, or money
 -- collected outside). It makes a closed job marked off_system — no money, no sales or finance counts — and its warranty.
 create or replace function warranty_create(p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
-declare u app_users := must('activate'); d date := nullif(p->>'date', '')::date; ph text := norm_phone(p->>'phone');
+declare u app_users := must('warranty_on'); d date := nullif(p->>'date', '')::date; ph text := norm_phone(p->>'phone');
   nm text := nullif(trim(coalesce(p->>'customer', '')), ''); addr text := nullif(trim(coalesce(p->>'address', '')), '');
   det text := nullif(trim(coalesce(p->>'details', '')), ''); n int := greatest(coalesce(nullif(p->>'devices', '')::int, 1), 1);
   i installations; w warranties; c text; tk text; years int;
@@ -5334,7 +5330,7 @@ begin
     update invoices set sent_at = now(), sent_by = u.id where installation_id = p_id;
     if first then perform log_event(p_id, 'invoice_sent'); end if;
   elsif p_what = 'warranty' then
-    u := must('activate');
+    u := must('warranty_on');
     select msg_sent_at is null into first from warranties where installation_id = p_id;
     if first is null then raise exception 'not_found'; end if;
     update warranties set msg_sent_at = now(), msg_sent_by = u.id where installation_id = p_id;
