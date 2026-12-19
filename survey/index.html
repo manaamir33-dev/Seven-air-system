@@ -207,6 +207,14 @@ const live=()=>STEPS.filter(s=>!s.show||s.show());
 const CORE=[()=>S.bld.struct&&S.bld.sprk,()=>S.proj.timeline&&S.proj.budget,()=>S.client.name,()=>S.client.phone,()=>S.client.address,()=>S.proj.type,()=>S.floors.every(f=>n(f.area)&&n(f.h)),()=>S.floors.every(f=>f.ceil),()=>S.rooms.some(r=>roomArea(r)>0),()=>glassTotal()>0||S.glass.shade==='none',()=>n(S.occ.persons),()=>!hasKitchen()||(S.kit.equip.length&&S.kit.fuel),()=>S.hvac.systems.length,()=>S.vent.length,()=>S.svc.power,()=>S.svc.outdoor];
 const pct=()=>Math.round(CORE.filter(f=>f()).length/CORE.length*100);
 const MISS=['بيانات المبنى (الهيكل والرشاشات)','التوقيت والميزانية','اسم العميل','رقم العميل','عنوان الموقع','نوع المكان','مساحة وارتفاع كل دور','نوع السقف','أبعاد الفراغات','الزجاج','عدد الأفراد','معدات المطبخ والوقود','نظام التكييف','نوع التهوية','الكهربا','مكان الوحدة الخارجية'];
+const warnings=()=>{const o=[],d=derived(),ph=(S.client.phone||'').replace(/\D/g,'');
+ if(ph&&!/^01[0125]\d{8}$/.test(ph)&&!/^0\d{9,10}$/.test(ph))o.push('رقم التليفون شكله غلط (الموبايل المصري 11 رقم).');
+ const pers=+d.persons||0,hallA=S.rooms.filter(r=>['hall','bar'].includes(r.type)).reduce((a,r)=>a+roomArea(r),0);
+ if(pers&&hallA&&hallA/pers<1.0)o.push('كثافة الأفراد عالية جدًا: أقل من 1 م² للفرد في الصالة. راجع العدد أو المساحة.');
+ if(d.totalFloorAreaM2&&d.roomsAreaM2&&d.roomsAreaM2<0.6*d.totalFloorAreaM2)o.push('الفراغات المدخلة ('+Math.round(d.roomsAreaM2)+' م²) أقل بكتير من مساحة الأدوار ('+Math.round(d.totalFloorAreaM2)+' م²). ضيف باقي الفراغات.');
+ if(d.roomsAreaM2&&d.totalFloorAreaM2&&d.roomsAreaM2>1.05*d.totalFloorAreaM2)o.push('مساحة الفراغات أكبر من مساحة الأدوار. راجع الأبعاد.');
+ if(S.proj.type&&['restaurant','cafe'].includes(S.proj.type)&&S.kit.equip.length&&!S.kit.hood)o.push('فيه معدات طبخ لكن مقاس أو نوع الهود مش متحدد.');
+ return o};
 const missing=()=>CORE.map((f,i)=>f()?null:MISS[i]).filter(Boolean);
 /* ---------- storage ---------- */
 async function initStore(){try{const db=await claude.use('db');if(db){store={kind:'db',async list(){const q=await db.collection('surveys').get();return q.docs.map(d=>d.data())},async put(o){await db.doc('surveys/'+o.id).set(o)}};return}}catch(e){}
@@ -285,7 +293,7 @@ review(){return report()}};
 const fldIn=(k,l)=>`<label>${l}<span style="opacity:.6"> م²</span></label><input class="in num" inputmode="decimal" data-num="1" data-k="${k}" id="${k.replace('.','-')}" value="${esc(get(S,k))}" placeholder="0">`;
 function calcPct(o){const keep=S;S=o;let p;try{p=pct()}catch(e){p=0}S=keep;return p}
 function derived(){return{totalFloorAreaM2:totalArea(),roomsAreaM2:+S.rooms.reduce((a,r)=>a+roomArea(r),0).toFixed(1),glazingM2:glassTotal(),glazingPctOfFloor:totalArea()?+(glassTotal()/totalArea()*100).toFixed(1):null,persons:n(S.occ.persons),completeness:pct()}}
-function exportJSON(){const o=JSON.parse(JSON.stringify(S));delete o.photos;o.photoCount=S.photos.length;o.photoTags=S.photos.map(p=>p.t);o.rooms=o.rooms.map(r=>({...r,areaM2:+roomArea(r).toFixed(2)}));return {schema:'sevenair-survey/1',exportedAt:new Date().toISOString(),...o,derived:derived(),missing:missing()}}
+function exportJSON(){const o=JSON.parse(JSON.stringify(S));delete o.photos;o.photoCount=S.photos.length;o.photoTags=S.photos.map(p=>p.t);o.rooms=o.rooms.map(r=>({...r,areaM2:+roomArea(r).toFixed(2)}));return {schema:'sevenair-survey/1',exportedAt:new Date().toISOString(),...o,derived:derived(),missing:missing(),warnings:warnings()}}
 function report(){const d=derived(),m=missing(),kv=(a)=>a.filter(x=>x[1]!==''&&x[1]!=null).map(([k,v])=>`<div><span>${k}</span><b>${esc(v)}</b></div>`).join('');
  const L=(k,map)=>map[k]||'';const yn2={yes:'فيه',no:'مفيش',unk:'مش عارف'};const yn={yes:'موجود',no:'مفيش',easy:'سهل',hard:'صعب',ok:'متاح قريب',need:'محتاج مد',low:'عادية',risk:'متوقع شكاوى'};
  const sysn=S.hvac.systems.map(x=>LBL[x]).join('، ');
@@ -303,7 +311,7 @@ function report(){const d=derived(),m=missing(),kv=(a)=>a.filter(x=>x[1]!==''&&x
  <div class="sec"><h4>الخدمات</h4><div class="kv">${kv([['الكهربا',{'1p':'فاز واحد','3p':'3 فاز',unknown:'غير محدد'}[S.svc.power]],['الحمل المتاح',S.svc.kw&&S.svc.kw+' كيلوواط'],['الوحدة الخارجية',{roof:'سطح',balcony:'بلكونة',facade:'واجهة',yard:'حوش',none:'مفيش مكان'}[S.svc.outdoor]],['التصريف',yn[S.svc.water]],['شافت رأسي',yn[S.svc.shaft]],['السطح',yn[S.svc.roof]],['الجيران',yn[S.svc.neighbors]],['المدخنة',S.svc.chimney]])}</div></div>
  ${S.notes?`<div class="sec"><h4>ملاحظات</h4><div style="font-size:15.5px;line-height:1.8;white-space:pre-wrap">${esc(S.notes)}</div></div>`:''}
  ${S.photos.length?`<div class="sec"><h4>صور الموقع</h4><div class="photos">${S.photos.map(p=>`<div><img src="${p.d}" alt="${phl(p.t)}"><em>${phl(p.t)}</em></div>`).join('')}</div></div>`:''}
- ${m.length?`<div class="miss"><b>لسه ناقص عشان الحسابات تكمل:</b> ${m.join('، ')}</div>`:`<div class="miss"><b>البيانات كاملة.</b> جاهزة للتصميم والمقايسة.</div>`}
+ ${warnings().length?`<div class="miss" style="border-color:rgba(255,190,90,.5)"><b>تنبيهات للمراجعة:</b><br>${warnings().map(x=>'• '+esc(x)).join('<br>')}</div>`:''}${m.length?`<div class="miss"><b>لسه ناقص عشان الحسابات تكمل:</b> ${m.join('، ')}</div>`:`<div class="miss"><b>البيانات كاملة.</b> جاهزة للتصميم والمقايسة.</div>`}
  <div style="margin-top:22px;font-size:12px;color:#6B7690;line-height:1.7">الأرقام دي مدخلات معاينة مبدئية وليست تصميمًا نهائيًا. التصميم والكميات بتتراجع من مهندس قبل التنفيذ.</div></div>
  <div class="actions"><button class="btn p" style="flex:none" data-act="pdf">تحميل تقرير العميل PDF</button><button class="btn g" data-act="copy">نسخ بيانات المحرك</button><button class="btn g" data-act="dl">تحميل JSON</button><button class="btn g" data-act="home">الرئيسية</button></div><div id="cpy"></div></div>`}
 /* ---------- render + events ---------- */
