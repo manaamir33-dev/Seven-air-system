@@ -254,7 +254,7 @@ alter table cash_movements add constraint cash_movements_kind_check check (kind 
 alter table cash_accounts add column location text;          -- where the reserve physically is
 
 alter table collections drop constraint collections_kind_check;
-alter table collections add constraint collections_kind_check check (kind in ('deposit', 'partial', 'final', 'refund', 'correction'));
+alter table collections add constraint collections_kind_check check (kind in ('deposit', 'partial', 'final', 'refund', 'correction', 'extra'));
 alter table collections drop constraint collections_amount_check;
 alter table collections add constraint collections_amount_check check (amount > 0 or kind = 'correction');
 
@@ -939,7 +939,7 @@ begin
                'profit', (inst_money(i.id)->>'paid')::numeric - coalesce(i.cost_snapshot, 0) - job_transport_cost(i)) end,
     -- the sales team sees that money arrived, never who holds it or how it came
     'collections', (select coalesce(jsonb_agg(case when money_ok then jsonb_build_object('kind', c.kind, 'amount', c.amount, 'at', c.at,
-               'by', a.name, 'account', ca.label, 'reference', c.reference)
+               'by', a.name, 'account', ca.label, 'account_id', c.account_id, 'reference', c.reference)
                else jsonb_build_object('kind', c.kind, 'amount', c.amount, 'at', c.at) end order by c.at), '[]')
                from collections c join app_users a on a.id = c.by_user join cash_accounts ca on ca.id = c.account_id where c.installation_id = i.id));
   return r;
@@ -1215,6 +1215,31 @@ begin
   perform log_event(p_id, 'refund', jsonb_build_object('amount', p_amount, 'reason', p_reason));
   perform notify(mgmt_ids(), 'refund', 'رد عربون ' || money_txt(p_amount) || ' جنيه، ' || i.code, u.name || ': ' || p_reason, 'installation', p_id);
   return jsonb_build_object('ok', true);
+end $$;
+
+-- Extras found after a job was fully collected (more duct, another reducer): the customer paid them at handover, to whoever
+-- received. Only the owner adds them: the price and what was paid grow together, so the job stays closed and the invoice comes out right.
+create or replace function collection_extra(p_id bigint, p_amount numeric, p_what text, p_account bigint) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); i installations; a cash_accounts; cid bigint; what text := trim(coalesce(p_what, ''));
+begin
+  select * into i from installations where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if i.status = 'cancelled' or i.off_system then raise exception 'bad_state'; end if;
+  if i.collected_at is null then raise exception 'collection_first'; end if;
+  if p_amount is null or p_amount <= 0 then raise exception 'amount_required'; end if;
+  if what = '' then raise exception 'reason_required'; end if;
+  select * into a from cash_accounts where id = p_account and active and kind = 'operating';
+  if not found then raise exception 'bad_account'; end if;
+  update installations set total_price = total_price + p_amount where id = p_id;
+  insert into collections (installation_id, kind, amount, account_id, reference, by_user) values (p_id, 'extra', p_amount, p_account, what, u.id) returning id into cid;
+  insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (p_account, p_amount, 'collection', 'collection', cid, i.code, u.id);
+  -- the engineer's points follow the new amount while his month is still open
+  update loyalty_entries e set base_amount = e.base_amount + p_amount from loyalty_cycles c where e.installation_id = p_id and c.id = e.cycle_id and c.closed_at is null;
+  perform log_event(p_id, 'collection_extra', jsonb_build_object('amount', p_amount, 'what', what, 'account', a.label));
+  perform notify(array_remove(mgmt_ids() || a.holder_id, u.id), 'collection', 'زيادات ' || money_txt(p_amount) || ' جنيه على ' || i.code,
+    i.customer_name || '، ' || what || '، في ' || a.label, 'installation', p_id);
+  perform notify(array[i.sales_id], 'target_up', 'زيادات على ' || i.code, 'زاد تارجتك المحقق ' || money_txt(p_amount) || ' جنيه', 'installation', p_id);
+  return jsonb_build_object('ok', true, 'money', inst_money(p_id));
 end $$;
 
 -- ───────────── Seven Care ─────────────
@@ -1835,7 +1860,7 @@ $$;
 create or replace function move_desc(m cash_movements) returns text language sql stable security definer set search_path = public as $$
   select case
     when m.kind = 'opening' then 'رصيد افتتاحي'
-    when m.ref_type = 'collection' then (select case c.kind when 'deposit' then 'عربون ' when 'refund' then 'رد عربون ' when 'correction' then 'تصحيح تحصيل ' else 'تحصيل ' end
+    when m.ref_type = 'collection' then (select case c.kind when 'deposit' then 'عربون ' when 'refund' then 'رد عربون ' when 'correction' then 'تصحيح تحصيل ' when 'extra' then 'زيادات ' else 'تحصيل ' end
         || i.code || ' — ' || i.customer_name from collections c join installations i on i.id = c.installation_id where c.id = m.ref_id)
     when m.ref_type = 'expense' then (select e.description from expenses e where e.id = m.ref_id)
     when m.ref_type = 'transfer' then (select case when m.amount < 0 then 'تحويل إلى ' || h2.name else 'تحويل من ' || h1.name end
@@ -5660,7 +5685,7 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'crm_set_status(bigint, text, timestamptz, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'crm_set_status(bigint, text, timestamptz, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'collection_extra(bigint, numeric, text, bigint)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop
