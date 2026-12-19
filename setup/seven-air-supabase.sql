@@ -3757,6 +3757,52 @@ begin
 end $$;
 
 -- ───────────── what the salesperson (or the managers) see ─────────────
+-- ───────────── the bell ─────────────
+-- Mohamed reminds a salesperson of a late call or task. The reminder takes it off his list for the day;
+-- tomorrow it is back if it is still late. (The tasks table lives with the coaching pages; made here too so the bell can count it.)
+create table if not exists mgr_rep_tasks (
+  id bigserial primary key,
+  rep_id uuid not null references app_users(id),
+  meeting_id bigint,
+  source text not null default 'meeting',
+  title text not null,
+  detail text,
+  due date not null,
+  status text not null default 'open' check (status in ('open', 'done')),
+  done_note text,
+  done_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create table if not exists crm_nudges (
+  id bigint generated always as identity primary key,
+  customer_id bigint references customers(id) on delete cascade,
+  task_id bigint,
+  rep_id uuid not null references app_users(id),
+  by_user uuid not null references app_users(id),
+  day date not null default cairo_today(),
+  at timestamptz not null default now(),
+  check ((customer_id is null) <> (task_id is null))
+);
+create unique index if not exists crm_nudges_customer_day on crm_nudges (customer_id, day) where customer_id is not null;
+create unique index if not exists crm_nudges_task_day on crm_nudges (task_id, day) where task_id is not null;
+alter table crm_nudges enable row level security;
+
+-- Late now: the first call after a quote is past its time, or the follow-up time has come.
+create or replace function crm_late(c customers) returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce(c.next_at <= now(), false) or exists (select 1 from quotes q where q.customer_id = c.id and q.call_due < now() and q.called_at is null)
+$$;
+create or replace function crm_nudge_of(p_customer bigint, p_task bigint) returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('at', n.at, 'by', b.name) from crm_nudges n join app_users b on b.id = n.by_user
+  where n.day = cairo_today() and (n.customer_id = p_customer or n.task_id = p_task) order by n.at desc limit 1
+$$;
+-- What is late at the salespeople and nobody reminded them of today: the number on Mohamed's home.
+create or replace function crm_to_nudge(u app_users) returns int language sql stable security definer set search_path = public as $$
+  select ((select count(*) from customers c join app_users a on a.id = c.sales_id and a.active
+      where c.sales_id <> u.id and crm_late(c) and not exists (select 1 from crm_nudges n where n.customer_id = c.id and n.day = cairo_today()))
+    + (select count(*) from mgr_rep_tasks k join app_users a on a.id = k.rep_id and a.active
+      where k.status = 'open' and k.due < cairo_today() and k.rep_id <> u.id and not exists (select 1 from crm_nudges n where n.task_id = k.id and n.day = cairo_today())))::int
+$$;
+
 create or replace function crm_row(c customers) returns jsonb language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', c.id, 'name', c.name, 'phone', c.phone, 'status', c.status, 'priority', c.priority, 'next_at', c.next_at, 'next_kind', c.next_kind,
     'no_answer', c.no_answer, 'thinking', c.thinking, 'last_call_at', c.last_call_at, 'close_note', c.close_note,
@@ -3764,7 +3810,8 @@ create or replace function crm_row(c customers) returns jsonb language sql stabl
     'overdue', c.next_at is not null and c.next_at <= now(), 'missed', c.next_flagged,
     'open_quotes', (select count(*) from quotes q where q.customer_id = c.id and q.call_due is not null and q.called_at is null),
     'call_due', (select min(q.call_due) from quotes q where q.customer_id = c.id and q.call_due is not null and q.called_at is null),
-    'total', (select q.total from quotes q where q.customer_id = c.id order by q.created_at desc limit 1))
+    'total', (select q.total from quotes q where q.customer_id = c.id order by q.created_at desc limit 1),
+    'late', crm_late(c), 'nudge', crm_nudge_of(c.id, null))
 $$;
 
 create or replace function crm_home(p_user uuid default null) returns jsonb language plpgsql security definer set search_path = public as $$
@@ -3783,7 +3830,42 @@ begin
         and not exists (select 1 from quotes q where q.customer_id = c.id and q.call_due is not null and q.called_at is null) order by c.next_at limit 60) c),
     'today', (select jsonb_build_object('calls', count(*), 'answered', count(*) filter (where outcome = 'answered')) from calls
       where (who is null or sales_id = who) and (started_at at time zone 'Africa/Cairo')::date = cairo_today()),
-    'gate', case when who is null then null else crm_gate(who) end, 'rules', crm_rules(), 'all', who is null);
+    'gate', case when who is null then null else crm_gate(who) end, 'rules', crm_rules(), 'all', who is null,
+    -- the salespeople's late tasks, for the bell on Mohamed's list
+    'late_tasks', case when who is null and can(u, 'sales_manager') then (select coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'title', k.title, 'due', k.due,
+        'rep', a.name, 'rep_id', k.rep_id, 'nudge', crm_nudge_of(null, k.id)) order by k.due, k.id), '[]')
+      from mgr_rep_tasks k join app_users a on a.id = k.rep_id and a.active where k.status = 'open' and k.due < cairo_today()) end);
+end $$;
+
+-- The bell on late calls: one notification per salesperson, and the calls leave the list for today.
+create or replace function crm_nudge(p_ids jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager'); r record; n int := 0; reps int := 0;
+begin
+  for r in
+    select c.sales_id rep, array_agg(c.id order by c.id) ids, array_agg(coalesce(nullif(trim(c.name), ''), c.phone) order by c.id) names,
+      min(c.id) one, bool_or(q.due is not null) first_call, min(q.total) total, min(c.next_at) next_at
+    from customers c join app_users a on a.id = c.sales_id and a.active
+    left join lateral (select min(x.call_due) due, (array_agg(x.total order by x.created_at desc))[1] total from quotes x
+      where x.customer_id = c.id and x.call_due is not null and x.called_at is null) q on true
+    where c.id in (select (jsonb_array_elements_text(coalesce(p_ids, '[]')))::bigint) and c.sales_id <> u.id and crm_late(c)
+      and not exists (select 1 from crm_nudges y where y.customer_id = c.id and y.day = cairo_today())
+    group by c.sales_id
+  loop
+    insert into crm_nudges (customer_id, rep_id, by_user) select unnest(r.ids), r.rep, u.id on conflict do nothing;
+    if cardinality(r.ids) = 1 then
+      perform notify(array[r.rep], 'crm_nudge', u.name || ' بيفكّرك تكلّم ' || r.names[1],
+        case when r.first_call then 'كوتيشن' || coalesce(' ' || money_txt(r.total) || ' جنيه', '') || ' ولسه ما اتصلتش بيه'
+          else 'المتابعة كان معادها ' || to_char(r.next_at at time zone 'Africa/Cairo', 'DD/MM HH24:MI') end, 'customer', r.one);
+    else
+      perform notify(array[r.rep], 'crm_nudge', u.name || ' بيفكّرك بـ ' || cardinality(r.ids) || ' مكالمات متأخرة',
+        array_to_string(r.names[1:4], '، ') || case when cardinality(r.ids) > 4 then ' و' || (cardinality(r.ids) - 4) || ' كمان' else '' end, 'crm_me', null);
+    end if;
+    -- his own alerts about these calls are dealt with
+    update notifications set read_at = now() where user_id = u.id and read_at is null and ref_type = 'customer' and ref_id = any(r.ids) and kind in ('crm_late', 'crm_due');
+    n := n + cardinality(r.ids); reps := reps + 1;
+  end loop;
+  if n = 0 then raise exception 'nothing_late'; end if;
+  return jsonb_build_object('ok', true, 'sent', n, 'reps', reps);
 end $$;
 
 create or replace function crm_customers(p_q text default null, p_status text default null, p_user uuid default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
@@ -3863,7 +3945,8 @@ create or replace function crm_counts(u app_users) returns jsonb language sql st
     'decide', case when can(u, 'sales_manager') then (select count(*) from quote_exceptions e where e.status = 'pending'
       and (case when u.role = 'owner' then e.owner_ok else e.manager_ok end) is null) end,
     'gate', case when u.role = 'sales' then crm_gate(u.id) end,
-    'removals', case when u.role = 'owner' then (select count(*) from remove_requests where status = 'pending') end)
+    'removals', case when u.role = 'owner' then (select count(*) from remove_requests where status = 'pending') end,
+    'to_nudge', case when can(u, 'sales_manager') then crm_to_nudge(u) end)
 $$;
 
 -- The quotes made before this started get a card each, but nobody is held late for them.
@@ -5865,10 +5948,10 @@ end $$;
 create or replace function rep_tasks_admin() returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare u app_users := must('manage');
 begin
-  return jsonb_build_object('owner', can(u, 'owner'),
+  return jsonb_build_object('owner', can(u, 'owner'), 'can_nudge', can(u, 'sales_manager'),
     'reps', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name,
         'tasks', coalesce((select jsonb_agg(jsonb_build_object('id', k.id, 'title', k.title, 'detail', k.detail, 'due', k.due, 'status', k.status,
-            'late', k.status = 'open' and k.due < cairo_today(), 'source', k.source, 'note', k.done_note,
+            'late', k.status = 'open' and k.due < cairo_today(), 'source', k.source, 'note', k.done_note, 'nudge', crm_nudge_of(null, k.id),
             'pending_remove', exists (select 1 from change_requests r where r.kind = 'task_remove' and r.ref_id = k.id and r.status = 'pending'))
             order by k.status desc, k.due, k.id)
           from mgr_rep_tasks k where k.rep_id = a.id and (k.status = 'open' or k.done_at > now() - interval '7 days')), '[]'),
@@ -5886,6 +5969,26 @@ end $$;
 create or replace function rep_task_remove(p_id bigint, p_reason text default null) returns jsonb language plpgsql security definer set search_path = public as $$
 begin
   return change_request('task_remove', p_id, '{}', p_reason);
+end $$;
+
+-- The bell on late tasks: one notification per salesperson; the task leaves Mohamed's list for today.
+create or replace function rep_task_nudge(p_ids jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager'); r record; n int := 0;
+begin
+  for r in select k.rep_id rep, array_agg(k.id order by k.due, k.id) ids, array_agg(k.title order by k.due, k.id) titles
+    from mgr_rep_tasks k join app_users a on a.id = k.rep_id and a.active
+    where k.id in (select (jsonb_array_elements_text(coalesce(p_ids, '[]')))::bigint) and k.status = 'open' and k.due < cairo_today() and k.rep_id <> u.id
+      and not exists (select 1 from crm_nudges y where y.task_id = k.id and y.day = cairo_today())
+    group by k.rep_id
+  loop
+    insert into crm_nudges (task_id, rep_id, by_user) select unnest(r.ids), r.rep, u.id on conflict do nothing;
+    perform notify(array[r.rep], 'task_nudge',
+      case when cardinality(r.ids) = 1 then u.name || ' بيفكّرك بتاسك متأخر' else u.name || ' بيفكّرك بـ ' || cardinality(r.ids) || ' تاسكات متأخرة' end,
+      array_to_string(r.titles[1:4], '، ') || case when cardinality(r.ids) > 4 then ' و' || (cardinality(r.ids) - 4) || ' كمان' else '' end, 'daily', null);
+    n := n + cardinality(r.ids);
+  end loop;
+  if n = 0 then raise exception 'nothing_late'; end if;
+  return jsonb_build_object('ok', true, 'sent', n);
 end $$;
 
 do $$ begin
@@ -5964,7 +6067,7 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'crm_set_status(bigint, text, timestamptz, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'collection_extra(bigint, numeric, text, bigint)', 'change_decide(bigint, boolean)', 'change_requests_list(text)', 'approvals_count()', 'manager_delete(text, bigint, text)', 'rep_tasks_admin()', 'rep_task_add(uuid, text, text, date)', 'rep_task_remove(bigint, text)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'crm_set_status(bigint, text, timestamptz, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'collection_extra(bigint, numeric, text, bigint)', 'change_decide(bigint, boolean)', 'change_requests_list(text)', 'approvals_count()', 'manager_delete(text, bigint, text)', 'rep_tasks_admin()', 'rep_task_add(uuid, text, text, date)', 'rep_task_remove(bigint, text)', 'crm_nudge(jsonb)', 'rep_task_nudge(jsonb)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop
