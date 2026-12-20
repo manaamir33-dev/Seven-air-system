@@ -76,6 +76,7 @@ create table installations (
   quote_ref text,
   sales_notes text,
   engineer_id bigint references engineers(id),
+  engineer_points boolean not null default true,  -- false: the job counts toward his level, with no points or cashback (he already got a discount)
   status text not null default 'new' check (status in ('new', 'seen', 'distributed', 'installed', 'postponed', 'cancelled')),
   team_text text,
   location_ok_by uuid references app_users(id),   -- exception: detailed address accepted without a map link
@@ -897,7 +898,8 @@ begin
     'invoice', case when can(u, 'manage') and i.collected_at is not null and not i.off_system then
       coalesce((select jsonb_build_object('number', v.number, 'sent', v.sent_at is not null) from invoices v where v.installation_id = i.id),
         case when i.collected_at >= timestamptz '2026-12-17 00:00:00+02' then jsonb_build_object('number', null, 'sent', false) end) end,
-    'engineer', (select jsonb_build_object('id', e.id, 'name', e.name) from engineers e where e.id = i.engineer_id),
+    'engineer', (select jsonb_build_object('id', e.id, 'name', e.name, 'points', i.engineer_points) from engineers e where e.id = i.engineer_id),
+    'discounted', exists (select 1 from discounts d where d.installation_id = i.id and d.status = 'approved'),
     'tickets', (select jsonb_build_object('open', count(*) filter (where t.status <> 'solved'), 'all', count(*)) from service_tickets t where t.installation_id = i.id));
 end $$;
 
@@ -959,14 +961,14 @@ begin
   eng := nullif(p->>'engineer_id', '')::bigint;
   if p_id is null then
     insert into installations (scheduled_date, time_text, sales_id, customer_name, customer_phone, address, location_url, details, devices_count,
-      total_price, region, transport_amount, extras_informed, quote_sent, finished_home, quote_ref, sales_notes, engineer_id)
+      total_price, region, transport_amount, extras_informed, quote_sent, finished_home, quote_ref, sales_notes, engineer_id, engineer_points)
     values ((p->>'scheduled_date')::date, p->>'time_text',
       case when can(u, 'manage') and p ? 'sales_id' then (p->>'sales_id')::uuid else u.id end,
       trim(p->>'customer_name'), trim(p->>'customer_phone'), p->>'address', nullif(trim(p->>'location_url'), ''), p->>'details',
       coalesce((p->>'devices_count')::int, 1), (p->>'total_price')::numeric, coalesce(p->>'region', 'inside'),
       case when p->>'region' = 'outside' then coalesce((p->>'transport_amount')::numeric, 0) else 0 end,
       coalesce((p->>'extras_informed')::boolean, false), coalesce((p->>'quote_sent')::boolean, false),
-      (p->>'finished_home')::boolean, p->>'quote_ref', p->>'sales_notes', eng)
+      (p->>'finished_home')::boolean, p->>'quote_ref', p->>'sales_notes', eng, coalesce((p->>'engineer_points')::boolean, true))
     returning * into i;
     perform log_event(i.id, 'created');
     perform notify(mgmt_ids(), 'installation_new', 'تركيبة جديدة ' || i.code,
@@ -1005,7 +1007,8 @@ begin
     transport_amount = case when p->>'region' = 'outside' then coalesce((p->>'transport_amount')::numeric, 0) else 0 end,
     extras_informed = coalesce((p->>'extras_informed')::boolean, false), quote_sent = coalesce((p->>'quote_sent')::boolean, false),
     finished_home = (p->>'finished_home')::boolean, quote_ref = p->>'quote_ref', sales_notes = p->>'sales_notes',
-    engineer_id = case when can(u, 'manage') then eng else engineer_id end, updated_at = now()
+    engineer_id = case when can(u, 'manage') then eng else engineer_id end,
+    engineer_points = case when can(u, 'manage') and p ? 'engineer_points' then coalesce((p->>'engineer_points')::boolean, true) else engineer_points end, updated_at = now()
   where id = p_id;
   perform log_event(p_id, 'edited', jsonb_build_object('before', to_jsonb(i) - 'code'));
   return jsonb_build_object('id', p_id, 'code', i.code, 'pending', pend);
@@ -1252,7 +1255,8 @@ begin
   insert into collections (installation_id, kind, amount, account_id, reference, by_user) values (p_id, 'extra', p_amount, p_account, what, p_by) returning id into cid;
   insert into cash_movements (account_id, amount, kind, ref_type, ref_id, note, by_user) values (p_account, p_amount, 'collection', 'collection', cid, i.code, p_by);
   -- the engineer's points follow the new amount while his month is still open
-  update loyalty_entries e set base_amount = e.base_amount + p_amount from loyalty_cycles c where e.installation_id = p_id and c.id = e.cycle_id and c.closed_at is null;
+  update loyalty_entries e set base_amount = e.base_amount + p_amount from loyalty_cycles c where e.installation_id = p_id and c.id = e.cycle_id and c.closed_at is null
+    and (select engineer_points from installations where id = p_id);
   perform log_event(p_id, 'collection_extra', jsonb_build_object('amount', p_amount, 'what', what, 'account', a.label));
   perform notify(array_remove(mgmt_ids() || a.holder_id, (me()).id), 'collection', 'زيادات ' || money_txt(p_amount) || ' جنيه على ' || i.code,
     i.customer_name || '، ' || what || '، في ' || a.label, 'installation', p_id);
@@ -1525,18 +1529,31 @@ begin
   return jsonb_build_object('pin', pin, 'token', tk, 'name', e.name, 'phone', e.phone, 'member_no', 'SP-' || lpad(e.id::text, 4, '0'));
 end $$;
 
-create or replace function installation_link_engineer(p_id bigint, p_engineer bigint) returns jsonb language plpgsql security definer set search_path = public as $$
-declare u app_users := must('manage'); i installations;
+-- Mana credits a job to a partner engineer, with points and cashback or with its devices only
+-- (when the engineer already got a discount on it, he does not also get cashback).
+create or replace function installation_link_engineer(p_id bigint, p_engineer bigint, p_points boolean) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('manage'); i installations; le loyalty_entries; pts boolean := coalesce(p_points, true);
 begin
   select * into i from installations where id = p_id for update;
-  if exists (select 1 from loyalty_entries where installation_id = p_id) and coalesce(i.engineer_id, 0) <> coalesce(p_engineer, 0) then
+  if not found then raise exception 'not_found'; end if;
+  select * into le from loyalty_entries where installation_id = p_id;
+  if le.id is not null and coalesce(i.engineer_id, 0) <> coalesce(p_engineer, 0) then
     raise exception 'already_counted';  -- changing who earned a counted job needs a correction, not an edit
   end if;
-  update installations set engineer_id = p_engineer where id = p_id;
-  perform log_event(p_id, 'engineer_linked', jsonb_build_object('engineer', p_engineer));
+  if le.id is not null and i.engineer_points is distinct from pts then
+    -- a counted job changes its points only inside the month it counted in; a past month is already in his balance
+    if month_of((le.at at time zone 'Africa/Cairo')::date) <> month_of(cairo_today()) then raise exception 'month_closed'; end if;
+    update loyalty_entries set base_amount = case when pts then loyalty_base(p_id) else 0 end where id = le.id;
+  end if;
+  update installations set engineer_id = p_engineer, engineer_points = pts where id = p_id;
+  perform log_event(p_id, 'engineer_linked', jsonb_build_object('engineer', p_engineer, 'points', pts));
   perform loyalty_count(p_id);
-  return jsonb_build_object('ok', true);
+  return jsonb_build_object('ok', true, 'points', pts);
 end $$;
+-- the older two-argument call (an app not refreshed yet) credits with points, as before
+create or replace function installation_link_engineer(p_id bigint, p_engineer bigint) returns jsonb language sql security definer set search_path = public as $$
+  select installation_link_engineer(p_id, p_engineer, true)
+$$;
 
 create or replace function partner_login(p_phone text, p_pin text) returns jsonb language plpgsql security definer set search_path = public as $$
 declare ph text := norm_phone(p_phone); e engineers; fails int;
@@ -4741,18 +4758,29 @@ create or replace function inst_units(i installations) returns numeric language 
 $$;
 create or replace function level_rank(l text) returns int language sql immutable as $$ select case l when 'elite' then 3 when 'gold' then 2 else 1 end $$;
 
+-- What a collected job earns points on: what was paid, without transport unless the settings say otherwise.
+create or replace function loyalty_base(p_id bigint) returns numeric language plpgsql stable security definer set search_path = public as $$
+declare i installations;
+begin
+  select * into i from installations where id = p_id;
+  return greatest((inst_money(p_id)->>'paid')::numeric
+    - case when coalesce((select (value->>'include_transport')::boolean from settings where key = 'loyalty'), false) then 0 else i.transport_amount end, 0);
+end $$;
+
 create or replace function loyalty_count(p_id bigint) returns void language plpgsql security definer set search_path = public as $$
-declare i installations; m jsonb := inst_money(p_id); cyc bigint; base numeric; e engineers;
+declare i installations; cyc bigint; base numeric; e engineers;
 begin
   select * into i from installations where id = p_id;
   if i.engineer_id is null or i.collected_at is null or exists (select 1 from loyalty_entries where installation_id = p_id) then return; end if;
   select * into e from engineers where id = i.engineer_id;
   select id into cyc from loyalty_cycles where engineer_id = i.engineer_id and closed_at is null;
   if cyc is null then insert into loyalty_cycles (engineer_id) values (i.engineer_id) returning id into cyc; end if;
-  base := (m->>'paid')::numeric - case when coalesce((select (value->>'include_transport')::boolean from settings where key = 'loyalty'), false) then 0 else i.transport_amount end;
+  -- devices only: the job counts toward his level, with no points (he already got a discount on it)
+  base := case when i.engineer_points then loyalty_base(p_id) else 0 end;
   insert into loyalty_entries (engineer_id, cycle_id, installation_id, base_amount, devices, units, floor_level)
-  values (i.engineer_id, cyc, p_id, greatest(base, 0), i.devices_count, inst_units(i), coalesce(e.tier, 'silver'));
-  perform notify(mgmt_ids(), 'engineer_points', 'نقاط جديدة للشريك ' || e.name, i.code || ' — ' || money_txt(greatest(base, 0)) || ' جنيه تحصيل', 'engineer', e.id);
+  values (i.engineer_id, cyc, p_id, base, i.devices_count, inst_units(i), coalesce(e.tier, 'silver'));
+  perform notify(mgmt_ids(), 'engineer_points', case when i.engineer_points then 'نقاط جديدة للشريك ' else 'تركيبة جديدة للشريك ' end || e.name,
+    i.code || ' — ' || case when i.engineer_points then money_txt(base) || ' جنيه تحصيل' else inst_units(i)::text || ' جهاز في المستوى، من غير نقط' end, 'engineer', e.id);
 end $$;
 
 -- One month of one engineer: what it earned, at which level, and what the next level would make of it.
@@ -4806,7 +4834,7 @@ create or replace function engineer_view(e engineers, p_full boolean) returns js
     'state', loyalty_state(e.id),
     'projects', (select coalesce(jsonb_agg(jsonb_build_object('id', case when p_full then i.id end, 'code', i.code, 'customer', i.customer_name, 'date', i.scheduled_date,
         'devices', i.devices_count, 'address', i.address, 'details', i.details,
-        'status', i.status, 'collected', i.collected_at is not null, 'counted', le.id is not null,
+        'status', i.status, 'collected', i.collected_at is not null, 'counted', le.id is not null, 'no_points', not i.engineer_points,
         'points', case when le.id is not null then round(le.base_amount * (partner_month(e.id, (le.at at time zone 'Africa/Cairo')::date)->>'rate')::numeric) end,
         'warranty', (select jsonb_build_object('status', w.status, 'starts_on', w.starts_on, 'ends_on', w.ends_on) from warranties w where w.installation_id = i.id),
         'warranty_asked', exists (select 1 from notifications n where n.kind = 'partner_warranty' and n.ref_type = 'installation' and n.ref_id = i.id))
@@ -6086,7 +6114,7 @@ do $$ declare f text; begin
     'collection_record(bigint, text, numeric, bigint, text)', 'discount_request(bigint, numeric, text)', 'discount_decide(bigint, boolean)',
     'refund_record(bigint, numeric, bigint, text)', 'warranty_activate(bigint, text, boolean)', 'warranty_new_code(bigint)', 'warranty_create(jsonb)', 'stock_old_list()', 'review_list(date)', 'review_catalog()', 'review_save(bigint, jsonb, jsonb)', 'review_close(date)', 'review_request_add(bigint, bigint, numeric, text)', 'review_request_decide(bigint, boolean)', 'warranty_suspend(bigint, boolean, text)',
     'tickets_list(text)', 'ticket_update(bigint, text, text)', 'engineers_list(text)', 'engineer_get(bigint)', 'engineer_save(bigint, jsonb)',
-    'engineer_new_pin(bigint)', 'installation_link_engineer(bigint, bigint)', 'payout_request_admin(bigint, text)', 'payout_confirm(bigint, text)',
+    'engineer_new_pin(bigint)', 'installation_link_engineer(bigint, bigint, boolean)', 'installation_link_engineer(bigint, bigint)', 'payout_request_admin(bigint, text)', 'payout_confirm(bigint, text)',
     'payout_pay(bigint, bigint)', 'payout_reject(bigint, text)', 'payouts_list(text)', 'accounts_list()', 'my_accounts()', 'dashboard(date, date)',
     'notifications_list(int)', 'notifications_read()', 'settings_get()', 'settings_set(text, jsonb)', 'users_list()',
     'my_status()', 'staff_join(text, text)', 'team_list()', 'team_set(uuid, text, text, boolean)',

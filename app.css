@@ -316,7 +316,7 @@ input[type=date].in, input[type=tel].in, input[inputmode=decimal].in { direction
 .mcard::after { content: ''; position: absolute; width: 70%; height: 140%; top: -60%; inset-inline-end: -25%; background: radial-gradient(closest-side, rgba(180, 205, 255, .25), transparent); pointer-events: none; }
 .mcard .row1 { display: flex; justify-content: space-between; align-items: flex-start; position: relative; z-index: 1; }
 .mcard .row1 .mark { width: 34px; height: auto; }
-.mcard .prog { font-size: 11.5px; letter-spacing: .28em; color: rgba(235, 241, 255, .78); direction: ltr; }
+.mcard .mc-prog { font-size: 11.5px; letter-spacing: .28em; color: rgba(235, 241, 255, .78); direction: ltr; }
 .mcard .tier { font-size: 11px; letter-spacing: .2em; padding: 4px 10px; border-radius: 99px; border: 1px solid rgba(255, 255, 255, .3); direction: ltr; }
 .mcard .pts { margin-top: auto; position: relative; z-index: 1; }
 .mcard .pv { font-size: 13px; color: rgba(225, 233, 255, .75); display: flex; align-items: baseline; gap: 7px; }
