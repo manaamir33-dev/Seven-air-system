@@ -1506,6 +1506,10 @@ create or replace function engineer_save(p_id bigint, p jsonb) returns jsonb lan
 declare u app_users := must('sell'); ph text := norm_phone(p->>'phone'); e engineers;
 begin
   if coalesce(trim(p->>'name'), '') = '' or length(ph) < 8 then raise exception 'name_phone_required'; end if;
+  -- the level is Mana's alone: a partner who tries to change it is told, never silently ignored
+  if not can(u, 'owner') and coalesce(p->>'tier', '') not in ('', 'silver') and (p_id is null or p->>'tier' is distinct from (select tier from engineers where id = p_id)) then
+    raise exception 'level_owner_only';
+  end if;
   if p_id is null then
     if exists (select 1 from engineers where phone = ph) then raise exception 'phone_exists'; end if;
     insert into engineers (name, phone, company, notes, created_by, tier) values (trim(p->>'name'), ph, p->>'company', p->>'notes', u.id,
