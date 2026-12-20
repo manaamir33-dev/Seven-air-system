@@ -439,7 +439,7 @@ create table supplier_payments (
   request_id bigint references supplier_pay_requests(id),
   invoice_id bigint references purchase_invoices(id),
   amount numeric(14, 2) not null check (amount > 0),
-  account_id bigint not null references cash_accounts(id),
+  account_id bigint references cash_accounts(id),                -- empty: Mana's manual settlement, no custody moved
   reference text,
   movement_id bigint references cash_movements(id),
   by_user uuid not null references app_users(id),
@@ -2650,8 +2650,14 @@ begin
     'invoices', (select coalesce(jsonb_agg(jsonb_build_object('id', v.id, 'number', v.number, 'date', v.invoice_date, 'total', v.total, 'paid_now', v.paid_now, 'note', v.note, 'by', b.name,
         'lines', (select coalesce(jsonb_agg(jsonb_build_object('name', p.name, 'qty', l.qty, 'unit_cost', l.unit_cost, 'unit', p.unit)), '[]') from purchase_lines l join products p on p.id = l.product_id where l.invoice_id = v.id))
         order by v.invoice_date desc, v.id desc), '[]') from purchase_invoices v join app_users b on b.id = v.by_user where v.supplier_id = s.id),
-    'payments', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'amount', p.amount, 'account', a.label, 'by', b.name, 'at', p.at, 'reference', p.reference) order by p.at desc), '[]')
-      from supplier_payments p join cash_accounts a on a.id = p.account_id join app_users b on b.id = p.by_user where p.supplier_id = s.id),
+    'payments', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'amount', p.amount, 'account', coalesce(a.label, 'تعديل يدوي'), 'by', b.name, 'at', p.at, 'reference', p.reference) order by p.at desc), '[]')
+      from supplier_payments p left join cash_accounts a on a.id = p.account_id join app_users b on b.id = p.by_user where p.supplier_id = s.id),
+    -- for Mana's "already paid": money that went out as an ordinary expense and was really this supplier's
+    'expenses', case when can(u, 'owner') then (select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'amount', e.amount, 'description', e.description, 'category', e.category,
+        'account', a.label, 'by', b.name, 'at', e.at, 'named', position(s.name in e.description) > 0) order by position(s.name in e.description) > 0 desc, e.at desc), '[]')
+      from (select * from expenses x where x.source = 'manual' and x.at > now() - interval '60 days' and x.movement_id is not null
+        and not exists (select 1 from corrections c where c.movement_id = x.movement_id) order by x.at desc limit 40) e
+      join cash_accounts a on a.id = e.account_id join app_users b on b.id = e.by_user) end,
     'requests', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'amount', r.amount, 'approved', r.approved_amount, 'paid', request_paid(r.id),
         'remaining', greatest(coalesce(r.approved_amount, r.amount) - request_paid(r.id), 0), 'status', r.status, 'note', r.note, 'by', b.name, 'at', r.created_at) order by r.created_at desc), '[]')
       from supplier_pay_requests r join app_users b on b.id = r.requested_by where r.supplier_id = s.id));
@@ -2743,6 +2749,46 @@ begin
   perform notify(partner_ids(), 'supplier_paid', u.name || ' سدّد ' || money_txt(p_amount) || ' جنيه لـ ' || (select name from suppliers where id = r.supplier_id),
     'من ' || a.label || case when rem - p_amount > 0 then '. باقي ' || money_txt(rem - p_amount) || ' من الطلب' else '. الطلب اكتمل' end, 'supplier', r.supplier_id);
   return jsonb_build_object('ok', true, 'remaining', rem - p_amount);
+end $$;
+
+-- Mana marks part of an approved request as already paid. Either the money went out earlier as an ordinary expense
+-- (it becomes this supplier's payment: off the expenses and the profit, the custody not charged twice), or it was settled
+-- outside the app (taken off the debt with his reason, no custody moved).
+create or replace function pay_request_settle(p_id bigint, p_amount numeric default null, p_expense bigint default null, p_note text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); r supplier_pay_requests; e expenses; s suppliers; rem numeric; amt numeric; pid bigint;
+begin
+  select * into r from supplier_pay_requests where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if r.status <> 'approved' then raise exception 'bad_state'; end if;
+  select * into s from suppliers where id = r.supplier_id;
+  rem := r.approved_amount - request_paid(p_id);
+  if p_expense is not null then
+    select * into e from expenses where id = p_expense for update;
+    if not found then raise exception 'not_found'; end if;
+    if e.source <> 'manual' or e.movement_id is null or exists (select 1 from corrections c where c.movement_id = e.movement_id) then raise exception 'bad_state'; end if;
+    amt := e.amount;
+    if amt > rem then raise exception 'more_than_remaining'; end if;
+    insert into supplier_payments (supplier_id, request_id, amount, account_id, reference, movement_id, by_user, at)
+    values (r.supplier_id, p_id, amt, e.account_id, 'كان متسجل مصروف: ' || e.description, e.movement_id, e.by_user, e.at) returning id into pid;
+    update cash_movements set kind = 'supplier_payment', ref_type = 'supplier_payment', ref_id = pid where id = e.movement_id;
+    update notifications set ref_type = 'supplier', ref_id = r.supplier_id where ref_type = 'expense' and ref_id = e.id;
+    perform set_config('seven.owner_delete', 'on', true);
+    delete from expenses where id = e.id;
+    perform set_config('seven.owner_delete', 'off', true);
+  else
+    amt := p_amount;
+    if coalesce(amt, 0) <= 0 then raise exception 'amount_required'; end if;
+    if amt > rem then raise exception 'more_than_remaining'; end if;
+    if coalesce(trim(p_note), '') = '' then raise exception 'reason_required'; end if;
+    insert into supplier_payments (supplier_id, request_id, amount, account_id, reference, by_user)
+    values (r.supplier_id, p_id, amt, null, 'تعديل يدوي — ' || trim(p_note), u.id) returning id into pid;
+  end if;
+  if request_paid(p_id) >= r.approved_amount then update supplier_pay_requests set status = 'done' where id = p_id; end if;
+  perform notify(partner_ids(), 'supplier_paid', u.name || ' سجّل ' || money_txt(amt) || ' جنيه اتدفعوا لـ ' || s.name,
+    case when p_expense is not null then 'كانوا متسجلين مصروف «' || e.description || '» واتحولوا سداد. ' else 'تعديل يدوي: ' || trim(p_note) || '. ' end
+    || 'المديونية بقت ' || money_txt(supplier_debt(r.supplier_id)), 'supplier', r.supplier_id);
+  return jsonb_build_object('ok', true, 'amount', amt, 'debt', supplier_debt(r.supplier_id));
 end $$;
 
 create or replace function pay_request_close(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
@@ -6055,7 +6101,7 @@ do $$ declare f text; begin
     'products_list()', 'product_save(bigint, jsonb)', 'stock_opening(bigint, numeric, numeric)', 'stock_adjust(bigint, numeric, text)', 'product_moves(bigint)',
     'installation_items_set(bigint, jsonb)',
     'suppliers_list()', 'supplier_get(bigint)', 'supplier_save(bigint, jsonb)', 'invoice_add(bigint, jsonb)', 'pay_request_create(bigint, numeric, text)',
-    'pay_request_decide(bigint, boolean, numeric)', 'pay_request_execute(bigint, numeric, bigint, text)', 'pay_request_close(bigint)',
+    'pay_request_decide(bigint, boolean, numeric)', 'pay_request_execute(bigint, numeric, bigint, text)', 'pay_request_close(bigint)', 'pay_request_settle(bigint, numeric, bigint, text)',
     'week_get(date)', 'weeks_list()', 'week_count(date, bigint, numeric)', 'week_settle_count(bigint)', 'week_close(date, numeric, jsonb, numeric, bigint, text)',
     'att_check_in()', 'att_check_out()', 'att_break(boolean)', 'att_set_off(uuid, date, boolean)', 'daily_save(uuid, date, jsonb)',
     'sales_me(date)', 'sales_team(date)', 'sales_person(uuid, date)', 'sales_profile_set(uuid, numeric, date, numeric)', 'sales_adjust(uuid, date, text, numeric, text)',
