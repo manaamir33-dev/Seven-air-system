@@ -83,7 +83,8 @@ create table installations (
   missing_ok_by uuid references app_users(id), missing_ok_at timestamptz,
   location_ok_at timestamptz,
   collected_at timestamptz,                   -- set once, when everything owed is received
-  off_system boolean not null default false,  -- a warranty for a job done outside the system (old or outside customer): no money, no counts
+  off_system boolean not null default false,
+  collected_before text,                      -- Mana or Mohamed: collected earlier outside the system (the reason); closed with no money and no counts  -- a warranty for a job done outside the system (old or outside customer): no money, no counts
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -899,7 +900,7 @@ begin
       coalesce((select jsonb_build_object('number', v.number, 'sent', v.sent_at is not null) from invoices v where v.installation_id = i.id),
         case when i.collected_at >= timestamptz '2026-12-17 00:00:00+02' then jsonb_build_object('number', null, 'sent', false) end) end,
     'engineer', (select jsonb_build_object('id', e.id, 'name', e.name, 'points', i.engineer_points) from engineers e where e.id = i.engineer_id),
-    'discounted', exists (select 1 from discounts d where d.installation_id = i.id and d.status = 'approved'),
+    'discounted', exists (select 1 from discounts d where d.installation_id = i.id and d.status = 'approved'), 'collected_before', i.collected_before,
     'tickets', (select jsonb_build_object('open', count(*) filter (where t.status <> 'solved'), 'all', count(*)) from service_tickets t where t.installation_id = i.id));
 end $$;
 
@@ -1499,16 +1500,19 @@ declare u app_users := must('manage'); e engineers;
 begin
   select * into e from engineers where id = p_id;
   if not found then raise exception 'not_found'; end if;
-  return engineer_view(e, true);
+  return engineer_view(e, true) || jsonb_build_object('level_pending',
+    (select jsonb_build_object('level', r.payload->>'level', 'by', b.name) from change_requests r join app_users b on b.id = r.by_user
+      where r.kind = 'partner_level' and r.ref_id = e.id and r.status = 'pending' order by r.at desc limit 1));
 end $$;
 
 create or replace function engineer_save(p_id bigint, p jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
-declare u app_users := must('sell'); ph text := norm_phone(p->>'phone'); e engineers;
+declare u app_users := must('sell'); ph text := norm_phone(p->>'phone'); e engineers; lvl text; req jsonb;
 begin
   if coalesce(trim(p->>'name'), '') = '' or length(ph) < 8 then raise exception 'name_phone_required'; end if;
-  -- the level is Mana's alone: a partner who tries to change it is told, never silently ignored
-  if not can(u, 'owner') and coalesce(p->>'tier', '') not in ('', 'silver') and (p_id is null or p->>'tier' is distinct from (select tier from engineers where id = p_id)) then
-    raise exception 'level_owner_only';
+  -- the level is Mana's: anyone else's change becomes a request he approves (sent after the rest is saved)
+  if not can(u, 'owner') and coalesce(p->>'tier', '') in ('silver', 'gold', 'elite')
+     and p->>'tier' is distinct from coalesce((select tier from engineers where id = p_id), 'silver') then
+    lvl := p->>'tier';
   end if;
   if p_id is null then
     if exists (select 1 from engineers where phone = ph) then raise exception 'phone_exists'; end if;
@@ -1522,7 +1526,12 @@ begin
       tier = case when can(u, 'owner') and p->>'tier' in ('silver', 'gold', 'elite') then p->>'tier' else tier end where id = p_id returning * into e;
     if not found then raise exception 'not_found'; end if;
   end if;
-  return jsonb_build_object('id', e.id, 'name', e.name);
+  if lvl is not null then
+    if not can(u, 'manage') then raise exception 'level_owner_only'; end if;   -- a salesperson adds partners at Silver
+    if exists (select 1 from change_requests where kind = 'partner_level' and ref_id = e.id and status = 'pending') then raise exception 'already_pending'; end if;
+    req := change_request('partner_level', e.id, jsonb_build_object('level', lvl));
+  end if;
+  return jsonb_build_object('id', e.id, 'name', e.name, 'pending', req is not null);
 end $$;
 
 create or replace function engineer_new_pin(p_id bigint) returns jsonb language plpgsql security definer set search_path = public as $$
@@ -4523,6 +4532,25 @@ begin
   return jsonb_build_object('ok', true, 'engineer', case when p_engineer_from_job then jsonb_build_object('id', e.id, 'name', e.name) end);
 end $$;
 
+-- A job whose money was already collected earlier, outside the system (re-entered to fix the name, the warranty or
+-- the engineer). Mana or Mohamed close it as collected with no money: nothing enters a custody, the sales and finance
+-- figures leave it out, and an engineer on it counts its devices only.
+create or replace function installation_collected_before(p_id bigint, p_note text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('activate'); i installations;
+begin
+  if coalesce(trim(p_note), '') = '' then raise exception 'reason_required'; end if;
+  select * into i from installations where id = p_id for update;
+  if not found then raise exception 'not_found'; end if;
+  if i.status <> 'installed' or i.collected_at is not null or i.off_system then raise exception 'bad_state'; end if;
+  if exists (select 1 from collections where installation_id = p_id) then raise exception 'already_paid_some'; end if;
+  update installations set collected_at = now(), off_system = true, collected_before = trim(p_note), updated_at = now() where id = p_id;
+  perform log_event(p_id, 'collected_before', jsonb_build_object('note', trim(p_note)));
+  perform notify(array_remove(mgmt_ids(), u.id), 'collection', 'اتقفلت ' || i.code || ' على إنها متحصّلة قبل كده',
+    coalesce(i.customer_name, '') || '، ' || u.name || ': ' || trim(p_note), 'installation', p_id);
+  perform loyalty_count(p_id);
+  return jsonb_build_object('ok', true);
+end $$;
+
 
 -- ===== 29_stock.sql =====
 -- ───────────── stock groups ─────────────
@@ -5830,7 +5858,7 @@ end $$;
 
 create table if not exists change_requests (
   id bigint generated always as identity primary key,
-  kind text not null check (kind in ('job_money', 'details', 'collection_extra', 'delete', 'invoice', 'task_add', 'task_remove')),
+  kind text not null check (kind in ('job_money', 'details', 'collection_extra', 'delete', 'invoice', 'task_add', 'task_remove', 'partner_level')),
   ref_id bigint,
   payload jsonb not null default '{}',
   summary text not null,                      -- what it is, in words, for Mana's list
@@ -5926,6 +5954,12 @@ begin
     select t.title, a2.name rep into k from mgr_rep_tasks t join app_users a2 on a2.id = t.rep_id where t.id = p_ref;
     if not found then raise exception 'not_found'; end if;
     return 'شيل تاسك ' || k.rep || ': ' || k.title;
+  elsif p_kind = 'partner_level' then          -- an engineer's starting level each month
+    select name, tier into k from engineers where id = p_ref;
+    if not found then raise exception 'not_found'; end if;
+    if coalesce(p->>'level', '') not in ('silver', 'gold', 'elite') then raise exception 'bad_state'; end if;
+    if p->>'level' = k.tier then raise exception 'nothing_changed'; end if;
+    return 'مستوى بداية المهندس ' || k.name || ': ' || initcap(k.tier) || ' ← ' || initcap(p->>'level');
   end if;
   raise exception 'bad_state';
 end $$;
@@ -5966,6 +6000,24 @@ begin
   end if;
 end $$;
 
+-- Kinds added later are carried out here, beside change_apply.
+create or replace function change_apply_more(r change_requests) returns void language plpgsql security definer set search_path = public as $$
+declare p jsonb := r.payload;
+begin
+  if r.kind = 'partner_level' then
+    perform change_check(r.kind, r.ref_id, p);
+    update engineers set tier = p->>'level' where id = r.ref_id;
+    perform notify(mgmt_ids(), 'engineer_level', 'مستوى ' || (select name from engineers where id = r.ref_id) || ': ' || initcap(p->>'level'),
+      (select name from app_users where id = r.by_user), 'engineer', r.ref_id);
+  end if;
+end $$;
+
+-- A partner asks to change an engineer's starting level; Mana's own change applies at once.
+create or replace function partner_level_request(p_id bigint, p_level text) returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  return change_request('partner_level', p_id, jsonb_build_object('level', p_level));
+end $$;
+
 -- Mana: done now. Anyone else: a request that waits for him.
 create or replace function change_request(p_kind text, p_ref bigint, p jsonb, p_reason text default null) returns jsonb language plpgsql security definer set search_path = public as $$
 declare u app_users := must('manage'); s text; r change_requests; why text := nullif(trim(coalesce(p_reason, '')), '');
@@ -5975,6 +6027,7 @@ begin
     insert into change_requests (kind, ref_id, payload, summary, reason, by_user, status, decided_by, decided_at)
     values (p_kind, p_ref, coalesce(p, '{}'), s, why, u.id, 'approved', u.id, now()) returning * into r;
     perform change_apply(r);
+    perform change_apply_more(r);
     return jsonb_build_object('ok', true, 'applied', true, 'id', r.id);
   end if;
   if p_kind <> 'task_add' and exists (select 1 from change_requests where kind = p_kind and ref_id is not distinct from p_ref and status = 'pending') then
@@ -5991,7 +6044,7 @@ begin
   select * into r from change_requests where id = p_id for update;
   if not found then raise exception 'not_found'; end if;
   if r.status <> 'pending' then raise exception 'already_decided'; end if;
-  if p_ok then perform change_apply(r); end if;
+  if p_ok then perform change_apply(r); perform change_apply_more(r); end if;
   update change_requests set status = case when p_ok then 'approved' else 'rejected' end, decided_by = u.id, decided_at = now() where id = p_id;
   perform notify(array[r.by_user], 'approval_done', case when p_ok then 'مانا وافق: ' else 'مانا رفض: ' end || r.summary, coalesce(r.reason, ''),
     case when p_ok and r.kind in ('job_money', 'details', 'collection_extra', 'invoice') then 'installation' else 'approvals' end,
@@ -6118,7 +6171,7 @@ do $$ declare f text; begin
     'collection_record(bigint, text, numeric, bigint, text)', 'discount_request(bigint, numeric, text)', 'discount_decide(bigint, boolean)',
     'refund_record(bigint, numeric, bigint, text)', 'warranty_activate(bigint, text, boolean)', 'warranty_new_code(bigint)', 'warranty_create(jsonb)', 'stock_old_list()', 'review_list(date)', 'review_catalog()', 'review_save(bigint, jsonb, jsonb)', 'review_close(date)', 'review_request_add(bigint, bigint, numeric, text)', 'review_request_decide(bigint, boolean)', 'warranty_suspend(bigint, boolean, text)',
     'tickets_list(text)', 'ticket_update(bigint, text, text)', 'engineers_list(text)', 'engineer_get(bigint)', 'engineer_save(bigint, jsonb)',
-    'engineer_new_pin(bigint)', 'installation_link_engineer(bigint, bigint, boolean)', 'installation_link_engineer(bigint, bigint)', 'payout_request_admin(bigint, text)', 'payout_confirm(bigint, text)',
+    'engineer_new_pin(bigint)', 'installation_link_engineer(bigint, bigint, boolean)', 'installation_link_engineer(bigint, bigint)', 'partner_level_request(bigint, text)', 'installation_collected_before(bigint, text)', 'payout_request_admin(bigint, text)', 'payout_confirm(bigint, text)',
     'payout_pay(bigint, bigint)', 'payout_reject(bigint, text)', 'payouts_list(text)', 'accounts_list()', 'my_accounts()', 'dashboard(date, date)',
     'notifications_list(int)', 'notifications_read()', 'settings_get()', 'settings_set(text, jsonb)', 'users_list()',
     'my_status()', 'staff_join(text, text)', 'team_list()', 'team_set(uuid, text, text, boolean)',
