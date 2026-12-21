@@ -946,7 +946,8 @@ begin
                'profit', (inst_money(i.id)->>'paid')::numeric - coalesce(i.cost_snapshot, 0) - job_transport_cost(i)) end,
     -- the sales team sees that money arrived, never who holds it or how it came
     'collections', (select coalesce(jsonb_agg(case when money_ok then jsonb_build_object('kind', c.kind, 'amount', c.amount, 'at', c.at,
-               'by', a.name, 'account', ca.label, 'account_id', c.account_id, 'reference', c.reference)
+               'by', a.name, 'account', ca.label, 'account_id', c.account_id, 'reference', c.reference, 'id', c.id,
+               'effective', (select move_effective(mv.id) from cash_movements mv where mv.ref_type = 'collection' and mv.ref_id = c.id))
                else jsonb_build_object('kind', c.kind, 'amount', c.amount, 'at', c.at) end order by c.at), '[]')
                from collections c join app_users a on a.id = c.by_user join cash_accounts ca on ca.id = c.account_id where c.installation_id = i.id));
   return r;
@@ -2353,6 +2354,42 @@ begin
   perform notify(partner_ids(), 'correction', case when p_approve then 'اتوافق على طلب التعديل' else 'اترفض طلب التعديل' end,
     money_txt(abs(c.old_amount)) || ' ← ' || money_txt(abs(c.new_amount)), 'correction', p_id);
   return jsonb_build_object('ok', true);
+end $$;
+
+-- Mana sets a collection to what was really received. The custody follows. On a collected job, money received short
+-- is either still owed by the customer (the job goes back to collect the rest) or comes off the price
+-- (always so for extras recorded too high).
+create or replace function collection_set(p_id bigint, p_amount numeric, p_reason text, p_rest text default 'due') returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users := must('owner'); c collections; mv cash_movements; i installations; old numeric; diff numeric; rest text; le loyalty_entries;
+begin
+  select * into c from collections where id = p_id;
+  if not found or c.kind not in ('deposit', 'partial', 'final', 'extra') then raise exception 'not_found'; end if;
+  select * into mv from cash_movements where ref_type = 'collection' and ref_id = c.id;
+  if not found then raise exception 'not_found'; end if;
+  select * into i from installations where id = c.installation_id for update;
+  if i.status = 'cancelled' then raise exception 'cancelled'; end if;
+  if coalesce(trim(p_reason), '') = '' then raise exception 'reason_required'; end if;
+  if p_amount is null or p_amount < 0 then raise exception 'bad_amount'; end if;
+  if coalesce(p_rest, 'due') not in ('price', 'due') then raise exception 'bad_state'; end if;
+  old := move_effective(mv.id);
+  diff := old - p_amount;                           -- above zero: less was received than recorded
+  if diff = 0 then raise exception 'nothing_changed'; end if;
+  if diff < 0 and -diff > (inst_money(i.id)->>'remaining')::numeric then raise exception 'more_than_remaining'; end if;
+  perform correction_request(mv.id, p_amount, p_reason);   -- Mana's own fix: applies at once, the partners are told
+  if diff > 0 and (i.collected_at is not null or c.kind = 'extra') then
+    rest := case when c.kind = 'extra' or p_rest = 'price' then 'price' else 'due' end;
+    if rest = 'price' then update installations set total_price = total_price - diff where id = i.id;
+    else update installations set collected_at = null where id = i.id; end if;
+  end if;
+  -- the engineer's points follow while his month is open
+  select * into le from loyalty_entries where installation_id = i.id;
+  if le.id is not null and month_of((le.at at time zone 'Africa/Cairo')::date) = month_of(cairo_today()) then
+    update loyalty_entries set base_amount = case when i.engineer_points then loyalty_base(i.id) else 0 end where id = le.id;
+  end if;
+  perform log_event(i.id, 'collection_set', jsonb_build_object('from', old, 'to', p_amount, 'reason', trim(p_reason), 'rest', rest));
+  if diff < 0 then perform finalize_collection(i.id); end if;
+  return jsonb_build_object('ok', true, 'rest', rest, 'money', inst_money(i.id));
 end $$;
 
 create or replace function corrections_list(p_status text default 'pending') returns jsonb language plpgsql stable security definer set search_path = public as $$
@@ -6171,7 +6208,7 @@ do $$ declare f text; begin
     'collection_record(bigint, text, numeric, bigint, text)', 'discount_request(bigint, numeric, text)', 'discount_decide(bigint, boolean)',
     'refund_record(bigint, numeric, bigint, text)', 'warranty_activate(bigint, text, boolean)', 'warranty_new_code(bigint)', 'warranty_create(jsonb)', 'stock_old_list()', 'review_list(date)', 'review_catalog()', 'review_save(bigint, jsonb, jsonb)', 'review_close(date)', 'review_request_add(bigint, bigint, numeric, text)', 'review_request_decide(bigint, boolean)', 'warranty_suspend(bigint, boolean, text)',
     'tickets_list(text)', 'ticket_update(bigint, text, text)', 'engineers_list(text)', 'engineer_get(bigint)', 'engineer_save(bigint, jsonb)',
-    'engineer_new_pin(bigint)', 'installation_link_engineer(bigint, bigint, boolean)', 'installation_link_engineer(bigint, bigint)', 'partner_level_request(bigint, text)', 'installation_collected_before(bigint, text)', 'payout_request_admin(bigint, text)', 'payout_confirm(bigint, text)',
+    'engineer_new_pin(bigint)', 'installation_link_engineer(bigint, bigint, boolean)', 'installation_link_engineer(bigint, bigint)', 'partner_level_request(bigint, text)', 'installation_collected_before(bigint, text)', 'collection_set(bigint, numeric, text, text)', 'payout_request_admin(bigint, text)', 'payout_confirm(bigint, text)',
     'payout_pay(bigint, bigint)', 'payout_reject(bigint, text)', 'payouts_list(text)', 'accounts_list()', 'my_accounts()', 'dashboard(date, date)',
     'notifications_list(int)', 'notifications_read()', 'settings_get()', 'settings_set(text, jsonb)', 'users_list()',
     'my_status()', 'staff_join(text, text)', 'team_list()', 'team_set(uuid, text, text, boolean)',
