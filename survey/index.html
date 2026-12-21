@@ -207,13 +207,52 @@ const live=()=>STEPS.filter(s=>!s.show||s.show());
 const CORE=[()=>S.bld.struct&&S.bld.sprk,()=>S.proj.timeline&&S.proj.budget,()=>S.client.name,()=>S.client.phone,()=>S.client.address,()=>S.proj.type,()=>S.floors.every(f=>n(f.area)&&n(f.h)),()=>S.floors.every(f=>f.ceil),()=>S.rooms.some(r=>roomArea(r)>0),()=>glassTotal()>0||S.glass.shade==='none',()=>n(S.occ.persons),()=>!hasKitchen()||(S.kit.equip.length&&S.kit.fuel),()=>S.hvac.systems.length,()=>S.vent.length,()=>S.svc.power,()=>S.svc.outdoor];
 const pct=()=>Math.round(CORE.filter(f=>f()).length/CORE.length*100);
 const MISS=['بيانات المبنى (الهيكل والرشاشات)','التوقيت والميزانية','اسم العميل','رقم العميل','عنوان الموقع','نوع المكان','مساحة وارتفاع كل دور','نوع السقف','أبعاد الفراغات','الزجاج','عدد الأفراد','معدات المطبخ والوقود','نظام التكييف','نوع التهوية','الكهربا','مكان الوحدة الخارجية'];
+
+/* ---------- assumptions engine: fills gaps from area/type, always flagged [مفترض] ---------- */
+const needKitchen=()=>hasKitchen()||S.vent.includes('hood')||S.vent.includes('chimney');
+const EQW={fryer:45,grill:90,stove:100,oven:90}; /* cm, typical widths [V] */
+function assumed(){
+ const A=totalArea(),T=S.proj.type,o={items:[],kit:{},rooms:[],persons:null};
+ const add=(k,v,b)=>o.items.push({field:k,value:v,basis:b});
+ const given=t=>S.rooms.filter(r=>r.type===t).reduce((a,r)=>a+roomArea(r),0);
+ if(!A)return o;
+ /* rooms */
+ const want=[];
+ const kitNeed=needKitchen();
+ if(kitNeed&&given('kitchen')<=0){const sp=n(S.occ.seats)||n(S.occ.persons)||Math.round(A/1.6),cap=Math.round(A*(T==='restaurant'?.18:.12)),a=Math.max(9,Math.min(cap,Math.round(sp*.3)));want.push(['kitchen',a,'مطبخ ≈ 0.3 م² لكل كرسي (بحد أقصى '+(T==='restaurant'?'18':'12')+'% من الدور)'])}
+ if(given('toilet')<=0){const a=Math.max(6,Math.round(A*.03));want.push(['toilet',a,'حمامات ≈ 3% من المساحة (حد أدنى 6 م²)'])}
+ if(S.vent.includes('shisha')&&given('shisha')<=0){const a=Math.max(9,Math.round(A*.06));want.push(['shisha',a,'غرفة شيشة ≈ 6% من المساحة'])}
+ if(S.vent.includes('bar')&&given('bar')<=0){const a=Math.max(9,Math.round(A*.04));want.push(['bar',a,'بار ≈ 4% من المساحة'])}
+ const fixed=S.rooms.filter(r=>r.type!=='hall').reduce((a,r)=>a+roomArea(r),0)+want.reduce((a,w)=>a+w[1],0);
+ const hallNow=given('hall'),hallRest=Math.max(0,Math.round(A-fixed));
+ want.forEach(w=>{o.rooms.push({type:w[0],areaM2:w[1]});add('فراغ: '+LBL[w[0]],w[1]+' م²',w[2])});
+ if(hallRest>hallNow){o.rooms.push({type:'hall',areaM2:hallRest});add('الصالة',hallRest+' م²','باقي مساحة الدور بعد الفراغات الأخرى (المدخل '+Math.round(hallNow)+' م²)')}
+ /* persons */
+ if(!n(S.occ.persons)){const h=hallRest||hallNow;const p=Math.round(h/(T==='restaurant'?1.4:1.6));o.persons=p;add('عدد الأفراد',p,'مساحة الصالة ÷ '+(T==='restaurant'?'1.4':'1.6')+' م² للفرد')}
+ /* kitchen */
+ if(kitNeed){
+  const ka=(o.rooms.find(r=>r.type==='kitchen')||{areaM2:given('kitchen')}).areaM2||0;
+  const pp=n(S.occ.persons)||o.persons||Math.round(A/1.6);
+  let eq=S.kit.equip.filter(e=>EQW[e]);
+  if(!S.kit.equip.length){eq=pp<=30?['fryer','grill']:pp<=80?['fryer','grill','stove']:pp<=200?['fryer','fryer','grill','stove']:['fryer','fryer','grill','stove','oven'];o.kit.equip=eq;add('معدات المطبخ',eq.map(e=>LBL[e]).join('، '),'حسب عدد الأفراد ('+pp+')')}
+  else eq=S.kit.equip.flatMap(e=>EQW[e]?[e]:[]);
+  if(!S.kit.fuel){o.kit.fuel='natgas';add('الوقود','غاز طبيعي','الأشيع في المدن، يتأكد في المعاينة')}
+  if(!n(S.kit.hood)){const w=eq.reduce((a,e)=>a+EQW[e],0)+60;const h=Math.max(150,Math.ceil(w/10)*10);o.kit.hood=h;add('طول الهود',h+' سم','مجموع عروض المعدات + 30 سم من كل جانب')}
+  if(!n(S.kit.burners)){const b=eq.includes('stove')?6:eq.includes('grill')?4:2;o.kit.burners=b;add('الشعلات',b,'حسب المعدات')}
+  if(!n(S.kit.meals)){const m=Math.round(pp*2.5/10)*10;o.kit.meals=m;add('وجبات/يوم',m,'عدد الأفراد × 2.5 دورة')}
+  if(S.vent.includes('shisha')&&!n(S.kit.shisha)){const hd=Math.max(4,Math.round(pp*.3));o.kit.shisha=hd;add('رؤوس الشيشة',hd,'≈ 30% من الأفراد')}
+  if(!S.kit.top){o.kit.top=S.floors.length<=1?'yes':'no';add('المطبخ في آخر دور',o.kit.top==='yes'?'آه':'لأ',S.floors.length<=1?'دور واحد':'أكتر من دور، يتأكد')}
+  if(!n(S.kit.roofDist)){const d=Math.round((S.floors.length<=1?n(S.floors[0].h)+1:n(S.floors[0].h)*S.floors.length+1)*10)/10;o.kit.roofDist=d;add('المسافة للسطح',d+' م','ارتفاع الدور + 1 م')}
+  if(!S.kit.discharge){o.kit.discharge=S.svc.roof==='no'?'side':'roof';add('تصريف الشفط',o.kit.discharge==='roof'?'فوق السطح':'واجهة جانبية',S.svc.roof==='no'?'مفيش سطح':'الأفضل للدخان والريحة')}
+ }
+ return o}
 const warnings=()=>{const o=[],d=derived(),ph=(S.client.phone||'').replace(/\D/g,'');
  if(ph&&!/^01[0125]\d{8}$/.test(ph)&&!/^0\d{9,10}$/.test(ph))o.push('رقم التليفون شكله غلط (الموبايل المصري 11 رقم).');
- const pers=+d.persons||0,hallA=S.rooms.filter(r=>['hall','bar'].includes(r.type)).reduce((a,r)=>a+roomArea(r),0);
+ const pers=+d.persons||0,as=assumed(),hallA=Math.max(S.rooms.filter(r=>['hall','bar'].includes(r.type)).reduce((a,r)=>a+roomArea(r),0),(as.rooms.find(r=>r.type==='hall')||{}).areaM2||0);
  if(pers&&hallA&&hallA/pers<1.0)o.push('كثافة الأفراد عالية جدًا: أقل من 1 م² للفرد في الصالة. راجع العدد أو المساحة.');
- if(d.totalFloorAreaM2&&d.roomsAreaM2&&d.roomsAreaM2<0.6*d.totalFloorAreaM2)o.push('الفراغات المدخلة ('+Math.round(d.roomsAreaM2)+' م²) أقل بكتير من مساحة الأدوار ('+Math.round(d.totalFloorAreaM2)+' م²). ضيف باقي الفراغات.');
+ if(false)o.push('الفراغات المدخلة ('+Math.round(d.roomsAreaM2)+' م²) أقل بكتير من مساحة الأدوار ('+Math.round(d.totalFloorAreaM2)+' م²). ضيف باقي الفراغات.');
  if(d.roomsAreaM2&&d.totalFloorAreaM2&&d.roomsAreaM2>1.05*d.totalFloorAreaM2)o.push('مساحة الفراغات أكبر من مساحة الأدوار. راجع الأبعاد.');
- if(S.proj.type&&['restaurant','cafe'].includes(S.proj.type)&&S.kit.equip.length&&!S.kit.hood)o.push('فيه معدات طبخ لكن مقاس أو نوع الهود مش متحدد.');
+ if(S.proj.type&&['restaurant','cafe'].includes(S.proj.type)&&S.kit.equip.length&&!S.kit.hood)o.push('فيه معدات طبخ لكن مقاس أو نوع الهود مش متحدد (اتحسب تلقائيًا).');
  return o};
 const missing=()=>CORE.map((f,i)=>f()?null:MISS[i]).filter(Boolean);
 /* ---------- storage ---------- */
@@ -293,7 +332,7 @@ review(){return report()}};
 const fldIn=(k,l)=>`<label>${l}<span style="opacity:.6"> م²</span></label><input class="in num" inputmode="decimal" data-num="1" data-k="${k}" id="${k.replace('.','-')}" value="${esc(get(S,k))}" placeholder="0">`;
 function calcPct(o){const keep=S;S=o;let p;try{p=pct()}catch(e){p=0}S=keep;return p}
 function derived(){return{totalFloorAreaM2:totalArea(),roomsAreaM2:+S.rooms.reduce((a,r)=>a+roomArea(r),0).toFixed(1),glazingM2:glassTotal(),glazingPctOfFloor:totalArea()?+(glassTotal()/totalArea()*100).toFixed(1):null,persons:n(S.occ.persons),completeness:pct()}}
-function exportJSON(){const o=JSON.parse(JSON.stringify(S));delete o.photos;o.photoCount=S.photos.length;o.photoTags=S.photos.map(p=>p.t);o.rooms=o.rooms.map(r=>({...r,areaM2:+roomArea(r).toFixed(2)}));return {schema:'sevenair-survey/1',exportedAt:new Date().toISOString(),...o,derived:derived(),missing:missing(),warnings:warnings()}}
+function exportJSON(){const o=JSON.parse(JSON.stringify(S));delete o.photos;o.photoCount=S.photos.length;o.photoTags=S.photos.map(p=>p.t);o.rooms=o.rooms.map(r=>({...r,areaM2:+roomArea(r).toFixed(2)}));return {schema:'sevenair-survey/1',exportedAt:new Date().toISOString(),...o,derived:derived(),missing:missing(),warnings:warnings(),assumed:assumed()}}
 function report(){const d=derived(),m=missing(),kv=(a)=>a.filter(x=>x[1]!==''&&x[1]!=null).map(([k,v])=>`<div><span>${k}</span><b>${esc(v)}</b></div>`).join('');
  const L=(k,map)=>map[k]||'';const yn2={yes:'فيه',no:'مفيش',unk:'مش عارف'};const yn={yes:'موجود',no:'مفيش',easy:'سهل',hard:'صعب',ok:'متاح قريب',need:'محتاج مد',low:'عادية',risk:'متوقع شكاوى'};
  const sysn=S.hvac.systems.map(x=>LBL[x]).join('، ');
@@ -311,7 +350,7 @@ function report(){const d=derived(),m=missing(),kv=(a)=>a.filter(x=>x[1]!==''&&x
  <div class="sec"><h4>الخدمات</h4><div class="kv">${kv([['الكهربا',{'1p':'فاز واحد','3p':'3 فاز',unknown:'غير محدد'}[S.svc.power]],['الحمل المتاح',S.svc.kw&&S.svc.kw+' كيلوواط'],['الوحدة الخارجية',{roof:'سطح',balcony:'بلكونة',facade:'واجهة',yard:'حوش',none:'مفيش مكان'}[S.svc.outdoor]],['التصريف',yn[S.svc.water]],['شافت رأسي',yn[S.svc.shaft]],['السطح',yn[S.svc.roof]],['الجيران',yn[S.svc.neighbors]],['المدخنة',S.svc.chimney]])}</div></div>
  ${S.notes?`<div class="sec"><h4>ملاحظات</h4><div style="font-size:15.5px;line-height:1.8;white-space:pre-wrap">${esc(S.notes)}</div></div>`:''}
  ${S.photos.length?`<div class="sec"><h4>صور الموقع</h4><div class="photos">${S.photos.map(p=>`<div><img src="${p.d}" alt="${phl(p.t)}"><em>${phl(p.t)}</em></div>`).join('')}</div></div>`:''}
- ${warnings().length?`<div class="miss" style="border-color:rgba(255,190,90,.5)"><b>تنبيهات للمراجعة:</b><br>${warnings().map(x=>'• '+esc(x)).join('<br>')}</div>`:''}${m.length?`<div class="miss"><b>لسه ناقص عشان الحسابات تكمل:</b> ${m.join('، ')}</div>`:`<div class="miss"><b>البيانات كاملة.</b> جاهزة للتصميم والمقايسة.</div>`}
+ ${assumed().items.length?`<div class="miss" style="border-color:rgba(120,170,255,.5)"><b>افتراضات اتحطت تلقائيًا (راجعها في المعاينة):</b><br>${assumed().items.map(x=>'• '+esc(x.field)+': <b>'+esc(x.value)+'</b> ('+esc(x.basis)+')').join('<br>')}</div>`:''}${warnings().length?`<div class="miss" style="border-color:rgba(255,190,90,.5)"><b>تنبيهات للمراجعة:</b><br>${warnings().map(x=>'• '+esc(x)).join('<br>')}</div>`:''}${m.length?`<div class="miss"><b>لسه ناقص عشان الحسابات تكمل:</b> ${m.join('، ')}</div>`:`<div class="miss"><b>البيانات كاملة.</b> جاهزة للتصميم والمقايسة.</div>`}
  <div style="margin-top:22px;font-size:12px;color:#6B7690;line-height:1.7">الأرقام دي مدخلات معاينة مبدئية وليست تصميمًا نهائيًا. التصميم والكميات بتتراجع من مهندس قبل التنفيذ.</div></div>
  <div class="actions"><button class="btn p" style="flex:none" data-act="pdf">تحميل تقرير العميل PDF</button><button class="btn g" data-act="copy">نسخ بيانات المحرك</button><button class="btn g" data-act="dl">تحميل JSON</button><button class="btn g" data-act="home">الرئيسية</button></div><div id="cpy"></div></div>`}
 /* ---------- render + events ---------- */
@@ -469,7 +508,7 @@ async function buildPDF(){
  /* systems */
  pages.push(`<div class="pg">${hd()}<div style="font-size:12px;color:#6F7B94">الاشتراطات</div><h2>المطبخ والمبنى والخدمات</h2>
   <h5>الإشغال</h5>${kv([['أفراد / كراسي',(S.occ.persons||'؟')+' / '+(S.occ.seats||'؟')],['ساعات التشغيل',S.occ.hours],['التدخين',{no:'ممنوع',part:'منطقة محددة',yes:'مسموح'}[S.occ.smoking]],['الواجهة الرئيسية',{N:'شمال',E:'شرق',S:'جنوب',W:'غرب'}[S.proj.facade]]])}
-  ${hasKitchen()?`<h5>المطبخ</h5>${kv([['المعدات',S.kit.equip.map(x=>LBL[x]).join('، ')],['الوقود',{natgas:'غاز طبيعي',lpg:'أنبوبة',elec:'كهرباء',charcoal:'فحم'}[S.kit.fuel]],['طول الهود',S.kit.hood&&S.kit.hood+' سم'],['الشعلات',S.kit.burners],['وجبات/يوم',S.kit.meals],['رؤوس الشيشة',S.kit.shisha],['المطبخ في آخر دور',{yes:'آه',no:'لأ'}[S.kit.top]],['المسافة للسطح',S.kit.roofDist&&S.kit.roofDist+' م'],['تصريف الشفط',{roof:'فوق السطح',side:'واجهة جانبية',no:'مش متاح'}[S.kit.discharge]]])}`:''}
+  ${needKitchen()?(()=>{const A=assumed().kit,F=(v,a,f)=>v?f(v):(a?f(a)+' (مفترض)':'');return `<h5>المطبخ</h5>${kv([['المعدات',(S.kit.equip.length?S.kit.equip:(A.equip||[])).map(x=>LBL[x]).join('، ')+(S.kit.equip.length?'':' (مفترض)')],['الوقود',F(S.kit.fuel,A.fuel,v=>({natgas:'غاز طبيعي',lpg:'أنبوبة',elec:'كهرباء',charcoal:'فحم'}[v]))],['طول الهود',F(S.kit.hood,A.hood,v=>v+' سم')],['الشعلات',F(S.kit.burners,A.burners,v=>v)],['وجبات/يوم',F(S.kit.meals,A.meals,v=>v)],['رؤوس الشيشة',F(S.kit.shisha,A.shisha,v=>v)],['المطبخ في آخر دور',F(S.kit.top,A.top,v=>({yes:'آه',no:'لأ'}[v]))],['المسافة للسطح',F(S.kit.roofDist,A.roofDist,v=>v+' م')],['تصريف الشفط',F(S.kit.discharge,A.discharge,v=>({roof:'فوق السطح',side:'واجهة جانبية',no:'مش متاح'}[v]))]])}`})():''}
   <h5>المبنى والوصول</h5>${kv([['الهيكل',{rc:'خرسانة مسلحة',steel:'هيكل حديد',mixed:'مختلط'}[S.bld.struct]],['عمق الكمرات',S.bld.beam&&S.bld.beam+' سم'],['الدور عن الأرض',S.bld.level],['رشاشات الحريق',yn2[S.bld.sprk]],['أسانسير',yn2[S.bld.lift]],['مواعيد الشغل',{any:'أي وقت',night:'بالليل',limited:'محدودة'}[S.bld.hours]],['التصريح',{none:'مش مطلوب',assoc:'اتحاد ملاك',mall:'إدارة المبنى'}[S.bld.permit]],['موافقة المالك',{ok:'موافق',no:'رافض',unk:'لسه'}[S.bld.landlord]]])}
   <h5>الكهربا والخدمات</h5>${kv([['الكهربا',{'1p':'فاز واحد','3p':'3 فاز',unknown:'غير محدد'}[S.svc.power]],['الحمل المتاح',S.svc.kw&&S.svc.kw+' كيلوواط'],['الوحدة الخارجية',{roof:'سطح',balcony:'بلكونة',facade:'واجهة',yard:'حوش',none:'مفيش مكان'}[S.svc.outdoor]],['التصريف',{ok:'متاح قريب',need:'محتاج مد',no:'مش متاح'}[S.svc.water]],['شافت رأسي',yn2[S.svc.shaft]],['السطح',{easy:'سهل',hard:'صعب',no:'مفيش'}[S.svc.roof]],['الجيران',{low:'مفيش مشكلة',risk:'متوقع شكاوى'}[S.svc.neighbors]],['المدخنة',S.svc.chimney]])}
   <div class="ft"><span>SEVEN AIR HVAC</span><span>${esc(S.id)}</span></div></div>`);
