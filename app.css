@@ -859,6 +859,7 @@ button.rungall .grow { flex: 1; }
 .kbtn { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 8px; border-radius: 16px; background: rgba(255, 255, 255, .04); border: 1px solid var(--line2); color: inherit; text-align: center; }
 .kbtn b { font-size: 15px; font-weight: 600; } .kbtn small { font-size: 12px; color: var(--text3); }
 .kbtn.on { background: #fff; color: var(--navy); border-color: #fff; } .kbtn.on small { color: rgba(4, 26, 91, .65); }
+.kbtn.wide { width: 100%; margin-bottom: 8px; border-color: rgba(69, 196, 139, .45); background: rgba(69, 196, 139, .08); }
 .stbtn { flex: none; height: 38px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--line2); background: rgba(255, 255, 255, .05); color: var(--text); font-size: 13.5px; margin-inline-end: 6px; }
 .crm-main { display: flex; align-items: baseline; gap: 10px; margin: 2px 2px 10px; }
 .crm-main b { font-size: 28px; font-weight: 600; } .crm-main b small { font-size: 15px; color: var(--text2); font-weight: 400; }

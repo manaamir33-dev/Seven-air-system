@@ -3636,14 +3636,14 @@ begin
     end if;
     return new;
   end if;
-  -- the same customer again: if the salesperson is already talking to him (spoke in the last 48 hours and he is still in
-  -- play or agreed, a follow-up is planned, or a first call is still waiting), this quote is a revision. It joins his card
-  -- as it stands, with no new first call. After a refusal, out of area or no answer, a new quote reopens him as before.
+  -- the same customer again: if the salesperson is already working on him (still in play or agreed, and a call in the last
+  -- 30 days whether he answered or not, a call planned, or a first call still waiting), this quote is a revision. It joins
+  -- his card as it stands, with no second call (Mana, Dec 2026). After a refusal, out of area, no answer in the end, or a
+  -- month with nothing, a new quote reopens him as before.
   select * into c from customers where sales_id = new.sales_id and phone = new.customer_phone for update;
   if c.id is not null then
-    rev := (c.status in ('new', 'thinking', 'agreed')
-        and exists (select 1 from calls k where k.customer_id = c.id and k.outcome = 'answered' and k.started_at > now() - interval '48 hours'))
-      or (c.status = 'thinking' and c.next_at is not null)
+    rev := (c.status in ('new', 'thinking', 'agreed') and (c.next_at is not null
+        or exists (select 1 from calls k where k.customer_id = c.id and k.started_at > now() - interval '30 days')))
       or exists (select 1 from quotes q where q.customer_id = c.id and q.call_due is not null and q.called_at is null);
   end if;
   insert into customers (sales_id, name, phone) values (new.sales_id, new.customer_name, new.customer_phone)
