@@ -449,6 +449,9 @@ button.kv { color: inherit; text-align: start; }
 .callr.off.ring { background: rgba(255, 190, 80, .12); color: #FFD27A; border-color: rgba(255, 190, 80, .38); }
 .callr.off.ring[disabled] { opacity: .5; }
 .rung { display: flex; align-items: center; gap: 5px; margin-top: 5px; font-size: 12.5px; color: #FFD27A; }
+.rung.moved { color: #A9BCE3; }
+.mafter { display: block; margin-top: 4px; font-size: 12.5px; font-weight: 400; color: var(--text3); }
+.mafter.ok { color: #7FDDB0; } .mafter.bad { color: #FF9AA2; }
 button.ringall { width: 100%; font: inherit; color: inherit; text-align: start; margin-bottom: 12px; cursor: pointer; }
 button.ringall[disabled] { opacity: .6; }
 button.rungall { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: rgba(255, 255, 255, .03); color: var(--text2); font: inherit; font-size: 14px; text-align: start; }

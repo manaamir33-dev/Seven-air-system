@@ -702,7 +702,11 @@ create table crm_misses (
   kind text not null check (kind in ('first_call', 'followup')),
   due_at timestamptz not null,
   void boolean not null default false,                 -- he had already dialled; the call was saved after the check ran
-  at timestamptz not null default now()
+  at timestamptz not null default now(),
+  -- Mana or Mohamed dealt with it without a call: 'upcoming' (made a coming call again) or 'cancelled' (taken off the calls)
+  cleared_by uuid references app_users(id),
+  cleared_at timestamptz,
+  cleared_how text check (cleared_how in ('upcoming', 'cancelled'))
 );
 create index on crm_misses (sales_id, at);
 
@@ -3661,37 +3665,33 @@ create or replace function crm_after_quote() returns trigger language plpgsql se
 begin perform crm_block_check(new.sales_id); return new; end $$;
 create trigger crm_quote_after after insert on quotes for each row execute function crm_after_quote();
 
--- ───────────── the quote lock: too many quotes nobody called ─────────────
+-- ───────────── customers waiting for a first call ─────────────
 -- counted per customer: two quotes to one customer waiting for the same call count once
 create or replace function crm_open_quotes(p_user uuid) returns int language sql stable security definer set search_path = public as $$
   select count(distinct customer_id)::int from quotes where sales_id = p_user and call_due is not null and called_at is null
 $$;
 
+-- What is waiting for a salesperson: customers he has not called yet, today's question and his tasks. None of it stops a
+-- quote (Mana, Dec 2026): it is shown to him in its own place. 'blocked' stays in the answer, always false, for older screens.
 create or replace function crm_gate(p_user uuid) returns jsonb language plpgsql stable security definer set search_path = public as $$
-declare n int := crm_open_quotes(p_user); lim int := (crm_rules()->>'block_at')::int; ex quote_exceptions; u app_users;
+declare n int := crm_open_quotes(p_user); lim int := (crm_rules()->>'block_at')::int; u app_users; oq int := 0; ot int := 0; tk int := 0;
 begin
   select * into u from app_users where id = p_user;
-  select * into ex from quote_exceptions where sales_id = p_user and (status = 'pending' or (status = 'approved' and until > now())) order by id desc limit 1;
-  return jsonb_build_object('open', n, 'limit', lim, 'sales', u.role = 'sales',
-    'blocked', u.role = 'sales' and n >= lim and not coalesce(ex.status = 'approved', false),
-    'exception', case when ex.id is null then null else jsonb_build_object('id', ex.id, 'status', ex.status, 'until', ex.until, 'owner_ok', ex.owner_ok, 'manager_ok', ex.manager_ok) end);
+  if u.role = 'sales' then
+    -- the daily questions live with the coaching pages, which a fresh setup may not have yet
+    if to_regclass('public.mgr_daily_q') is not null then
+      execute 'select count(*) from mgr_daily_q where rep_id = $1 and day <= cairo_today() and answered_at is null' into oq using p_user;
+    end if;
+    select count(*) into ot from mgr_rep_tasks where rep_id = p_user and status = 'open' and due < cairo_today();
+    select count(*) into tk from mgr_rep_tasks where rep_id = p_user and status = 'open' and due >= cairo_today();
+  end if;
+  return jsonb_build_object('open', n, 'limit', lim, 'sales', u.role = 'sales', 'blocked', false, 'reason', null,
+    'daily_q', oq, 'daily_t', ot, 'tasks_open', tk, 'exception', null);
 end $$;
 
+-- Calls no longer lock the quotes. Kept, doing nothing, so every place that calls it stays as it is.
 create or replace function crm_block_check(p_user uuid) returns void language plpgsql security definer set search_path = public as $$
-declare n int := crm_open_quotes(p_user); lim int := (crm_rules()->>'block_at')::int; b crm_blocks; nm text;
-begin
-  if not exists (select 1 from app_users where id = p_user and role = 'sales') then return; end if;
-  select * into b from crm_blocks where user_id = p_user;
-  select name into nm from app_users where id = p_user;
-  if n >= lim and b.user_id is null then
-    insert into crm_blocks (user_id, since) values (p_user, now());
-    perform notify(key_ids(array['owner', 'mohamed']), 'crm_block', 'الكوتيشنز اتقفلت على ' || nm, n || ' كوتيشنز من غير اتصال', 'crm', null);
-    perform notify(array[p_user], 'crm_block', 'الكوتيشنز اتقفلت عليك', 'عندك ' || n || ' عملاء محتاجين اتصال. كلّمهم أو اطلب استثناء.', 'crm_me', null);
-  elsif n < lim and b.user_id is not null then
-    delete from crm_blocks where user_id = p_user;
-    perform notify(array[p_user], 'crm_open', 'الكوتيشنز اتفتحت تاني', 'شكرًا إنك كلّمت العملاء', 'crm_me', null);
-  end if;
-end $$;
+begin return; end $$;
 
 create or replace function crm_quote_gate() returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare u app_users := must('sell');
@@ -3735,12 +3735,41 @@ begin
 end $$;
 
 -- ───────────── the reminders: run every few minutes by the server, and when anyone opens the app ─────────────
+-- Where a call left from an earlier day lands today: the same time of day, or within the hour if that time has passed.
+create or replace function crm_roll_to(p_due timestamptz, p_user uuid) returns timestamptz language plpgsql stable security definer set search_path = public as $$
+declare t timestamptz := crm_open_at((cairo_today() + (p_due at time zone 'Africa/Cairo')::time) at time zone 'Africa/Cairo', p_user);
+begin
+  if t <= now() then t := crm_deadline(now(), (crm_rules()->>'first_call_minutes')::int, p_user); end if;
+  return t;
+end $$;
+
 create or replace function crm_sweep() returns int language plpgsql security definer set search_path = public as $$
 declare r jsonb := crm_rules(); q record; c record; n int := 0; mgr uuid[] := key_ids(array['mohamed']);
+  d0 timestamptz := (cairo_today()::timestamp) at time zone 'Africa/Cairo';
 begin
+  -- A new day is a new day: a call missed on an earlier day moves to the same time today (his next working day if today is
+  -- his day off) and is a coming call again, reminded and checked afresh. That it was missed stays on record.
+  for q in select qq.id, qq.sales_id, qq.customer_id, qq.call_due, qq.call_flagged from quotes qq
+    where qq.call_due < d0 and qq.called_at is null and qq.customer_id is not null for update loop
+    if not q.call_flagged then   -- missed while nobody was looking: on record on the day it was missed, with no alerts now
+      insert into crm_misses (sales_id, customer_id, quote_id, kind, due_at, at) values (q.sales_id, q.customer_id, q.id, 'first_call', q.call_due, q.call_due);
+    end if;
+    update quotes set call_flagged = false,
+      call_due = crm_roll_to(q.call_due, q.sales_id) where id = q.id;
+    n := n + 1;
+  end loop;
+  -- a follow-up still inside its grace (due at the end of yesterday's shift) waits for the check below, then moves
+  for c in select cu.id, cu.sales_id, cu.next_at, cu.next_flagged from customers cu
+    where cu.next_at < d0 and (cu.next_flagged or now() > crm_deadline(cu.next_at, (r->>'grace_minutes')::int, cu.sales_id)) for update loop
+    if not c.next_flagged then
+      insert into crm_misses (sales_id, customer_id, kind, due_at, at) values (c.sales_id, c.id, 'followup', c.next_at, crm_deadline(c.next_at, (r->>'grace_minutes')::int, c.sales_id));
+    end if;
+    update customers set next_reminded = false, next_flagged = false,
+      next_at = crm_roll_to(c.next_at, c.sales_id) where id = c.id;
+    n := n + 1;
+  end loop;
   for q in select qq.*, cu.name cname, s.name sname from quotes qq join customers cu on cu.id = qq.customer_id join app_users s on s.id = qq.sales_id
-    where qq.call_due is not null and qq.called_at is null and not qq.call_flagged
-      and now() > crm_deadline(qq.created_at, (r->>'first_call_minutes')::int, qq.sales_id) loop
+    where qq.call_due is not null and qq.called_at is null and not qq.call_flagged and now() > qq.call_due loop
     update quotes set call_flagged = true where id = q.id;
     insert into crm_misses (sales_id, customer_id, quote_id, kind, due_at) values (q.sales_id, q.customer_id, q.id, 'first_call', q.call_due);
     perform notify(array[q.sales_id], 'crm_late', 'لسه ما كلّمتش ' || coalesce(q.cname, q.customer_phone), 'كوتيشن ' || money_txt(q.total) || ' جنيه — المعاد عدّى', 'customer', q.customer_id);
@@ -3859,6 +3888,7 @@ declare u app_users := must('sales_manager'); c customers; why text := nullif(tr
 begin
   select * into c from customers where id = p_id for update;
   if c.id is null then raise exception 'not_found'; end if;
+  update crm_misses m set cleared_by = u.id, cleared_at = now(), cleared_how = 'cancelled' where m.customer_id = c.id and crm_miss_open(m);
   update customers set status = 'cancelled', next_at = null, next_kind = null, next_reminded = false, next_flagged = false, no_answer = 0, thinking = 0,
     close_note = 'شاله ' || u.name || ' من المكالمات' || coalesce(': ' || why, '') where id = c.id;
   update quotes set call_due = null where customer_id = c.id and called_at is null and call_due is not null;
@@ -3916,6 +3946,20 @@ create or replace function crm_to_nudge(u app_users) returns int language sql st
       where k.status = 'open' and k.due < cairo_today() and k.rep_id <> u.id and not exists (select 1 from crm_nudges n where n.task_id = k.id and n.day = cairo_today())))::int
 $$;
 
+-- A missed time is still open while nobody has called the customer since, Mana or Mohamed have not dealt with it, and he
+-- is still on the calls. Called later, moved, or closed: it stays on record but is no longer waiting.
+create or replace function crm_miss_open(m crm_misses) returns boolean language sql stable security definer set search_path = public as $$
+  select not m.void and m.cleared_at is null
+    and not exists (select 1 from calls k where k.customer_id = m.customer_id and k.started_at >= m.due_at)
+    and exists (select 1 from customers c where c.id = m.customer_id and c.status not in ('agreed', 'not_interested', 'out_of_area', 'cancelled', 'no_answer'))
+$$;
+-- One missed time and what came after it: the first call since, or who moved it, or still waiting.
+create or replace function crm_miss_json(m crm_misses) returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', m.id, 'kind', m.kind, 'due_at', m.due_at, 'at', m.at, 'open', crm_miss_open(m),
+    'called_at', (select min(k.started_at) from calls k where k.customer_id = m.customer_id and k.started_at >= m.due_at),
+    'cleared', case when m.cleared_at is not null then jsonb_build_object('at', m.cleared_at, 'how', m.cleared_how, 'by', (select name from app_users where id = m.cleared_by)) end)
+$$;
+
 create or replace function crm_row(c customers) returns jsonb language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', c.id, 'name', c.name, 'phone', c.phone, 'status', c.status, 'priority', c.priority, 'next_at', c.next_at, 'next_kind', c.next_kind,
     'no_answer', c.no_answer, 'thinking', c.thinking, 'last_call_at', c.last_call_at, 'close_note', c.close_note,
@@ -3924,7 +3968,8 @@ create or replace function crm_row(c customers) returns jsonb language sql stabl
     'open_quotes', (select count(*) from quotes q where q.customer_id = c.id and q.call_due is not null and q.called_at is null),
     'call_due', (select min(q.call_due) from quotes q where q.customer_id = c.id and q.call_due is not null and q.called_at is null),
     'total', (select q.total from quotes q where q.customer_id = c.id order by q.created_at desc limit 1),
-    'late', crm_late(c), 'nudge', crm_nudge_of(c.id, null))
+    'late', crm_late(c), 'nudge', crm_nudge_of(c.id, null),
+    'missed_from', (select max(m.due_at) from crm_misses m where m.customer_id = c.id and m.due_at < (cairo_today()::timestamp) at time zone 'Africa/Cairo' and crm_miss_open(m)))
 $$;
 
 create or replace function crm_home(p_user uuid default null) returns jsonb language plpgsql security definer set search_path = public as $$
@@ -3981,6 +4026,26 @@ begin
   return jsonb_build_object('ok', true, 'sent', n, 'reps', reps);
 end $$;
 
+-- Mana or Mohamed take late calls off the missed list: each is a coming call again, due within the hour of his shift,
+-- reminded and checked afresh. That it was missed stays on record, marked as moved by them.
+create or replace function crm_make_upcoming(p_ids jsonb) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users := must('sales_manager'); c record; n int := 0; d timestamptz; l timestamp;
+begin
+  for c in select cu.* from customers cu where cu.id in (select (jsonb_array_elements_text(coalesce(p_ids, '[]')))::bigint) and crm_late(cu) for update loop
+    d := crm_deadline(now(), (crm_rules()->>'first_call_minutes')::int, c.sales_id); l := d at time zone 'Africa/Cairo';
+    update quotes set call_due = d, call_flagged = false where customer_id = c.id and called_at is null and call_due is not null and call_due <= now();
+    if c.next_at <= now() then update customers set next_at = d, next_reminded = false, next_flagged = false where id = c.id; end if;
+    update crm_misses m set cleared_by = u.id, cleared_at = now(), cleared_how = 'upcoming' where m.customer_id = c.id and crm_miss_open(m);
+    if c.sales_id <> u.id then
+      perform notify(array[c.sales_id], 'crm_due', u.name || ' خلّى مكالمة ' || coalesce(nullif(trim(c.name), ''), c.phone) || ' جاية',
+        'كلّمه قبل ' || case when l::date = cairo_today() then 'الساعة ' || to_char(l, 'HH24:MI') else to_char(l, 'DD/MM') || ' الساعة ' || to_char(l, 'HH24:MI') end, 'customer', c.id);
+    end if;
+    n := n + 1;
+  end loop;
+  if n = 0 then raise exception 'nothing_late'; end if;
+  return jsonb_build_object('ok', true, 'moved', n);
+end $$;
+
 create or replace function crm_customers(p_q text default null, p_status text default null, p_user uuid default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare u app_users := must('sell'); who uuid := p_user; s text := lower(coalesce(trim(p_q), '')); sp text := norm_phone(p_q);
 begin
@@ -4004,8 +4069,7 @@ begin
     'calls', (select coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'at', k.started_at, 'seconds', k.seconds, 'guess', k.seconds_guess, 'outcome', k.outcome, 'result', k.result,
         'note', k.note, 'kind', k.kind, 'late', k.late, 'next_at', k.next_at, 'next_kind', k.next_kind, 'by', b.name) order by k.started_at desc), '[]')
       from calls k join app_users b on b.id = k.sales_id where k.customer_id = c.id),
-    'misses', (select coalesce(jsonb_agg(jsonb_build_object('kind', m.kind, 'due_at', m.due_at, 'at', m.at) order by m.at desc), '[]')
-      from crm_misses m where m.customer_id = c.id and not m.void));
+    'misses', (select coalesce(jsonb_agg(crm_miss_json(m) order by m.at desc), '[]') from crm_misses m where m.customer_id = c.id and not m.void));
 end $$;
 
 -- ───────────── Mohamed's report ─────────────
@@ -4020,6 +4084,7 @@ create or replace function crm_person_stats(p_user uuid, f date, t date) returns
     'not_called', (select count(*) from quotes q where q.sales_id = p_user and q.call_due is not null and q.called_at is null and (q.created_at at time zone 'Africa/Cairo')::date between f and t),
     'late_first', (select count(*) from crm_misses m where m.sales_id = p_user and m.kind = 'first_call' and not m.void and (m.at at time zone 'Africa/Cairo')::date between f and t),
     'missed_followups', (select count(*) from crm_misses m where m.sales_id = p_user and m.kind = 'followup' and not m.void and (m.at at time zone 'Africa/Cairo')::date between f and t),
+    'missed_open', (select count(*) from crm_misses m where m.sales_id = p_user and (m.at at time zone 'Africa/Cairo')::date between f and t and crm_miss_open(m)),
     'open_now', crm_open_quotes(p_user), 'blocked', exists (select 1 from crm_blocks b where b.user_id = p_user)) ||
   (select jsonb_build_object('calls', count(*), 'answered', count(*) filter (where outcome = 'answered'), 'no_answer', count(*) filter (where outcome <> 'answered'),
       'thinking', count(*) filter (where result = 'thinking'), 'agreed', count(*) filter (where result = 'agreed'), 'not_interested', count(*) filter (where result = 'not_interested'), 'out_of_area', count(*) filter (where result = 'out_of_area'),
@@ -4045,7 +4110,7 @@ begin
     'calls', (select coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'customer_id', c.id, 'customer', coalesce(c.name, c.phone), 'phone', c.phone, 'at', k.started_at, 'seconds', k.seconds,
         'guess', k.seconds_guess, 'outcome', k.outcome, 'result', k.result, 'note', k.note, 'kind', k.kind, 'late', k.late, 'next_at', k.next_at) order by k.started_at desc), '[]')
       from (select * from calls where sales_id = p_user and (started_at at time zone 'Africa/Cairo')::date between f and t order by started_at desc limit 300) k join customers c on c.id = k.customer_id),
-    'misses', (select coalesce(jsonb_agg(jsonb_build_object('customer_id', c.id, 'customer', coalesce(c.name, c.phone), 'kind', m.kind, 'due_at', m.due_at, 'at', m.at) order by m.at desc), '[]')
+    'misses', (select coalesce(jsonb_agg(crm_miss_json(m) || jsonb_build_object('customer_id', c.id, 'customer', coalesce(c.name, c.phone)) order by m.at desc), '[]')
       from crm_misses m join customers c on c.id = m.customer_id where m.sales_id = p_user and not m.void and (m.at at time zone 'Africa/Cairo')::date between f and t));
 end $$;
 
@@ -4054,7 +4119,7 @@ create or replace function crm_counts(u app_users) returns jsonb language sql st
   select jsonb_build_object(
     'must_call', (select count(distinct q.customer_id) from quotes q where q.sales_id = u.id and q.call_due is not null and q.called_at is null),
     'due', (select count(*) from customers c where c.sales_id = u.id and c.next_at <= now()),
-    'missed_today', case when can(u, 'see_money') then (select count(*) from crm_misses m where not m.void and (m.at at time zone 'Africa/Cairo')::date = cairo_today()) end,
+    'missed_today', case when can(u, 'see_money') then (select count(*) from crm_misses m where (m.at at time zone 'Africa/Cairo')::date = cairo_today() and crm_miss_open(m)) end,
     'decide', case when can(u, 'sales_manager') then (select count(*) from quote_exceptions e where e.status = 'pending'
       and (case when u.role = 'owner' then e.owner_ok else e.manager_ok end) is null) end,
     'gate', case when u.role = 'sales' then crm_gate(u.id) end,
@@ -6235,7 +6300,7 @@ do $$ declare f text; begin
     'remove_requests_list()', 'owner_delete(text, bigint)', 'group_save(bigint, jsonb)', 'products_to_group(jsonb, bigint)',
     'product_group_set(bigint, bigint, numeric)', 'stock_count_save(bigint, jsonb)', 'stock_counts_list()', 'consumables_set(date, jsonb)', 'backup_export()', 'sales_advance(uuid, numeric, bigint, text)', 'pay_accounts()', 'notifications_of(uuid)', 'installation_day_text(date)', 'month_report(date)', 'quote_link(bigint, bigint)', 'tech_detail(bigint, date)',
     'teams_list()', 'team_save(bigint, text, jsonb)', 'team_delete(bigint)', 'installation_set_team(bigint, bigint, text)', 'tech_delete(bigint)',
-    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'crm_set_status(bigint, text, timestamptz, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'collection_extra(bigint, numeric, text, bigint)', 'change_decide(bigint, boolean)', 'change_requests_list(text)', 'approvals_count()', 'manager_delete(text, bigint, text)', 'rep_tasks_admin()', 'rep_task_add(uuid, text, text, date)', 'rep_task_remove(bigint, text)', 'crm_nudge(jsonb)', 'rep_task_nudge(jsonb)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
+    'sales_people()', 'installation_set_sales(bigint, uuid)', 'income_set_sales(bigint, uuid)', 'installation_details_set(bigint, text, integer)', 'warranties_export()', 'partner_link(bigint)', 'partner_set_level(bigint, text)', 'invoice_get(bigint)', 'crm_cancel(bigint, text)', 'crm_set_status(bigint, text, timestamptz, text)', 'sales_week(date)', 'sales_shift_set(uuid, jsonb, boolean, time, time)', 'sales_shift_clear(uuid, jsonb)', 'sales_week_copy(date)', 'my_shifts()', 'shift_request(date, text, time, text)', 'shift_request_cancel(bigint)', 'shift_request_decide(bigint, boolean)', 'invoice_issue(bigint, jsonb)', 'job_mark_sent(bigint, text)', 'collection_extra(bigint, numeric, text, bigint)', 'change_decide(bigint, boolean)', 'change_requests_list(text)', 'approvals_count()', 'manager_delete(text, bigint, text)', 'rep_tasks_admin()', 'rep_task_add(uuid, text, text, date)', 'rep_task_remove(bigint, text)', 'crm_nudge(jsonb)', 'crm_make_upcoming(jsonb)', 'rep_task_nudge(jsonb)', 'sales_today()', 'fleet_now()', 'fleet_day(bigint, date)', 'fleet_limit_set(numeric)', 'team_track_setup(bigint, boolean)', 'base_set(double precision, double precision, text)'] loop
     execute 'grant execute on function ' || f || ' to authenticated';
   end loop;
   foreach f in array array['care_login(text, text)', 'care_view(text)', 'care_request(text, text, text)', 'partner_login(text, text)', 'partner_view(text)', 'partner_payout_request(text)', 'partner_warranty_request(text, text)'] loop

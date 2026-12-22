@@ -617,15 +617,14 @@ export function mountRep(root, ctx) {
     try { S.d = await rpc('rep_daily', {}); try { S.rp = await rpc('rep_report', {}); } catch (e2) { S.rp = null; } S.err = null; } catch (e) { S.err = errText(e).replace('الصفحة دي لمحمد ومانا بس.', 'الصفحة دي للسيلز.'); }
     render();
   }
+  // Nothing stops a quote any more (Mana, Dec 2026): what is waiting is listed here, and the quotes stay open.
   function gateHtml(g) {
     if (!g) return '';
-    if (!g.blocked) return '<div class="ok">كل حاجة خلصانة. الكوتيشنز مفتوحة.</div><a class="btn primary full" style="margin-top:10px" href="#/quotes">افتح الكوتيشنز</a>';
     const need = [];
     if (Number(g.daily_q)) need.push('جاوب سؤال النهارده');
     if (Number(g.daily_t)) need.push('خلّص ' + g.daily_t + ' تاسك متأخر');
-    if (g.reason === 'calls') need.push('كلّم العملاء اللي بعتلهم كوتيشن');
-    return '<div class="err"><b>الكوتيشنز مقفولة</b><br>' + need.map((x) => '• ' + esc(x)).join('<br>') + '<br>أول ما تخلّصهم هتتفتح لوحدها.</div>'
-      + (g.reason === 'calls' ? '<a class="btn full" style="margin-top:10px" href="#/customers">روح للعملاء</a>' : '');
+    if (!need.length) return '<div class="ok">كل حاجة خلصانة 👌</div>';
+    return '<div class="err"><b>مستني منك</b><br>' + need.map((x) => '• ' + esc(x)).join('<br>') + '</div>';
   }
   function qHtml(q) {
     const done = q.pick != null;

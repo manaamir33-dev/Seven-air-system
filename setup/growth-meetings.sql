@@ -213,7 +213,8 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
--- the quote lock: calls (old rule) or the daily question / overdue tasks (new rule); an approved exception lifts both
+-- what is waiting for a rep: calls, the daily question, overdue tasks. Nothing locks the quotes any more (Mana, Dec 2026):
+-- 'blocked' stays in the answer, always false; the counts are shown on his home and on #/daily.
 create or replace function public.crm_gate(p_user uuid) returns jsonb
 language plpgsql stable security definer set search_path to 'public' as $$
 declare n int := crm_open_quotes(p_user); lim int := (crm_rules()->>'block_at')::int; ex quote_exceptions; u app_users;
@@ -230,8 +231,8 @@ begin
   calls_b := u.role = 'sales' and n >= lim and not ex_ok;
   daily_b := u.role = 'sales' and (oq + ot) > 0 and not ex_ok;
   return jsonb_build_object('open', n, 'limit', lim, 'sales', u.role = 'sales',
-    'blocked', calls_b or daily_b,
-    'reason', case when daily_b then 'daily' when calls_b then 'calls' end,
+    'blocked', false,
+    'reason', null,
     'daily_q', oq, 'daily_t', ot, 'tasks_open', tk,
     'exception', case when ex.id is null then null else jsonb_build_object('id', ex.id, 'status', ex.status, 'until', ex.until, 'owner_ok', ex.owner_ok, 'manager_ok', ex.manager_ok) end);
 end $$;
