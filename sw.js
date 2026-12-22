@@ -1,5 +1,5 @@
 // Keeps the app opening fast and offline. Pages come from the network first; files with fixed names from the cache.
-const V = 'seven-mxxjjakr';
+const V = 'seven-mxyhzlsj';
 self.addEventListener('install', (e) => { self.skipWaiting(); });
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {
@@ -9,10 +9,17 @@ self.addEventListener('fetch', (e) => {
   if (asset) e.respondWith(caches.open(V).then(async (c) => (await c.match(e.request)) || fetch(e.request).then((r) => { if (r.ok) c.put(e.request, r.clone()); return r; })));
   // pages ask the server first, past the browser's own cache, so a new version is seen on the next open. On a slow
   // network the copy kept on the phone opens after 3.5 seconds instead of a white screen; the fresh one is kept for next time.
+  // A page the server has moved to a new address is never shown under the old one (Safari refuses that) and never kept:
+  // the browser is sent to the new address instead.
   else {
-    const net = fetch(u.href, { cache: 'no-cache', credentials: 'same-origin' }).then(async (r) => { if (r.ok) await (await caches.open(V)).put(e.request, r.clone()); return r; });
+    const nav = e.request.mode === 'navigate';
+    const net = fetch(u.href, { cache: 'no-cache', credentials: 'same-origin' }).then(async (r) => {
+      if (r.redirected) return nav ? Response.redirect(r.url, 302) : r;
+      if (r.ok) await (await caches.open(V)).put(e.request, r.clone());
+      return r;
+    });
     e.waitUntil(net.catch(() => {}));
-    e.respondWith(caches.match(e.request).then((kept) => kept ? Promise.race([net.catch(() => kept), new Promise((r) => setTimeout(() => r(kept), 3500))]) : net));
+    e.respondWith(caches.match(e.request).then((kept) => kept && !kept.redirected ? Promise.race([net.catch(() => kept), new Promise((r) => setTimeout(() => r(kept), 3500))]) : net));
   }
 });
 // Notifications on the phone: show it, set the number on the app icon, and open the right screen when tapped.
