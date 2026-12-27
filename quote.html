@@ -194,6 +194,13 @@ const CATALOG = [
 /* أسماء الأسعار في ملف prices.txt، بنفس ترتيب القايمة */
 const CODES = {"bvn": ["BVN 4", "BVN 5", "BVN 6", "BVN 8", "BVN 10", "BVN 12", "BVN 14", "BVN Plastic 5", "BVN Plastic 6", "BVN Plastic 8"], "bla": ["Blauberg 5", "Blauberg 6", "Blauberg 8", "Blauberg 10", "Blauberg 12", "Blauberg Turbo 5", "Blauberg Turbo 6", "Blauberg Turbo 8"], "tur": ["China Turbo 6", "China Turbo 8"], "val": ["Valco"], "add": ["Hood", "Duct 5", "Duct 6", "Shutter", "Grille", "Core", "Reducer", "Elbow"]};
 let BACK = 500;
+/* عروض رأس السنة: لما أجهزة الباكدج تتجمع، العرض بيتحسب لوحده. الأسعار وآخر يوم من prices.txt */
+const OFFER = 'عرض رأس السنة';
+const OFFERS = [
+  { code:'Offer 10+6+6+Valco', need:{ bvn4:1, bvn2:2, val0:1 }, price:24150 },
+  { code:'Offer 10+6+Valco', need:{ bvn4:1, bvn2:1, val0:1 }, price:19999 },
+  { code:'Offer 8+Valco', need:{ bvn3:1, val0:1 }, price:12999 } ];
+let OFFERS_END = 20270131;
 const SCOPE = [
   ['2 متر صاج مجلفن درجة أولى','5 بوصة، سمك 0.6 مم'], ['مسلوب للتحويل'], ['فتحة كور','مجانية'],
   ['شاتر خارجي ألومنيوم إلكتروستاتيك','مزوّد بشبكة مانعة للحشرات والأتربة'],
@@ -240,11 +247,23 @@ function lines() {
   S.custom.forEach((c, i) => out.push({ key:'c' + i, name:c.name, detail:c.detail, qty:c.qty, price:c.price, custom:i }));
   return out;
 }
-function totals() {
-  const sub = r2(lines().reduce((a, l) => a + r2(l.qty * l.price), 0)), discount = num(S.discount), transport = num(S.transport);
-  return { sub, discount, transport, net:r2(sub - discount + transport) };
+/* خصم العرض = مجموع أسعار أجهزة الباكدج ناقص سعر الباكدج. الأكبر الأول، ولو الأجهزة تكفي باكدجين بيتحسبوا الاتنين */
+function offerOff() {
+  const d = new Date(), today = d.getFullYear() * 1e4 + (d.getMonth() + 1) * 100 + d.getDate();
+  if (OFFERS_END && today > OFFERS_END) return 0;
+  const left = { ...S.qty }, unit = k => S.price[k] != null ? S.price[k] : ALL[k].base; let off = 0;
+  for (const o of OFFERS) {
+    const ks = Object.keys(o.need), save = ks.reduce((a, k) => a + o.need[k] * unit(k), 0) - o.price;
+    if (!o.price || save <= 0) continue;
+    while (ks.every(k => (left[k] || 0) >= o.need[k])) { ks.forEach(k => left[k] -= o.need[k]); off += save; }
+  }
+  return r2(off);
 }
-const netLabel = t => t.discount ? 'الإجمالي بعد الخصم' : t.transport ? 'الإجمالي شامل الانتقالات' : 'الإجمالي';
+function totals() {
+  const sub = r2(lines().reduce((a, l) => a + r2(l.qty * l.price), 0)), offer = offerOff(), discount = num(S.discount), transport = num(S.transport);
+  return { sub, offer, discount, transport, net:r2(sub - offer - discount + transport) };
+}
+const netLabel = t => t.discount ? 'الإجمالي بعد الخصم' : t.offer ? 'الإجمالي بعد العرض' : t.transport ? 'الإجمالي شامل الانتقالات' : 'الإجمالي';
 
 /* ---------- الأسعار من prices.txt ---------- */
 const PKEY = 'sevenair-prices-v1';
@@ -258,6 +277,8 @@ function applyPrices(txt) {
   const read = (code, set) => { const k = code.toLowerCase(), v = got[k]; if (v >= 50) set(v); else bad.push(code); delete got[k]; };
   CATALOG.forEach(g => g.items.forEach((it, i) => read(CODES[g.id][i], v => { it[1] = v; ALL[g.id + i].base = v; })));
   read('Back to back', v => BACK = v);
+  const opt = (code, set) => { const k = code.toLowerCase(); if (k in got) { set(got[k]); delete got[k]; } };
+  OFFERS.forEach(o => opt(o.code, v => o.price = v)); opt('Offers end', v => OFFERS_END = v);
   return bad.concat(Object.keys(got));
 }
 const prices = (async () => {
@@ -277,8 +298,8 @@ const prices = (async () => {
 /* ---------- الشاشات ---------- */
 function bar() {
   const t = totals();
-  $('barL').textContent = S.step === 3 ? netLabel(t) : 'الإجمالي';
-  $('barT').textContent = fmt(S.step === 3 ? Math.max(0, t.net) : t.sub);
+  $('barL').textContent = S.step === 3 ? netLabel(t) : t.offer ? OFFER + '، بدل ' + fmt(t.sub) : 'الإجمالي';
+  $('barT').textContent = fmt(S.step === 3 ? Math.max(0, t.net) : r2(t.sub - t.offer));
   $('go').textContent = S.step === 3 ? 'إرسال العرض' : 'التالي';
   $('reset').hidden = !(S.client || S.phone || lines().length);
 }
@@ -315,13 +336,14 @@ function review() {
 }
 function sums() {
   const t = totals(); let h = '';
-  if (t.discount || t.transport) {
+  if (t.offer || t.discount || t.transport) {
     h += `<div><span>الإجمالي</span><span>${fmt(t.sub)}</span></div>`;
+    if (t.offer) h += `<div><span>${OFFER}</span><span dir="ltr">−${fmt(t.offer)}</span></div>`;
     if (t.discount) h += `<div><span>الخصم</span><span dir="ltr">−${fmt(t.discount)}</span></div>`;
     if (t.transport) h += `<div><span>الانتقالات</span><span>${fmt(t.transport)}</span></div>`;
   }
   $('sum').innerHTML = h;
-  $('m3').textContent = t.discount > t.sub ? 'الخصم أكبر من الإجمالي، راجعه.' : '';
+  $('m3').textContent = t.discount > t.sub - t.offer ? 'الخصم أكبر من الإجمالي، راجعه.' : '';
   bar(); keep(); refresh();
 }
 function show(step, focus) {
@@ -451,7 +473,7 @@ function plan(q) {
   const cw = [0, 1, 2].map(i => Math.max(p.w(HEAD[i], 10), ...cells.map(c => p.w(c[i], 11.5, i === 2 ? 500 : 400))));
   const cx = [M + cw[2] + 13 + cw[1] + 13 + cw[0], M + cw[2] + 13 + cw[1], M + cw[2]], nameW = R - (cx[0] + 10);
   const rows = q.items.map((l, i) => { const a = p.wrap(l.name, 11.5, 500, nameW), b = l.detail ? p.wrap(l.detail, 10, 400, nameW) : []; return { a, b, c:cells[i], h:a.length * L1 + b.length * L2 }; });
-  const ex = []; if (q.discount || q.transport) { ex.push(['الإجمالي', fmt(q.sub)]); if (q.discount) ex.push(['الخصم', '−' + fmt(q.discount)]); if (q.transport) ex.push(['الانتقالات', fmt(q.transport)]); }
+  const ex = []; if (q.offer || q.discount || q.transport) { ex.push(['الإجمالي', fmt(q.sub)]); if (q.offer) ex.push([OFFER, '−' + fmt(q.offer)]); if (q.discount) ex.push(['الخصم', '−' + fmt(q.discount)]); if (q.transport) ex.push(['الانتقالات', fmt(q.transport)]); }
   const names = p.wrap(q.client, 19, 500, 118), phoneH = q.phone ? 6.8 : 0;
   const footY = v => v.tight ? 280.6 : 276.1, headH = v => v.tight ? 30 : 42;
   const tableTop = (v, first) => headH(v) + v.main + (first ? names.length * 9.05 + phoneH + v.who : 0);
@@ -541,7 +563,7 @@ async function build(id) {
   const alive = () => id === run && S.step === 3; let t;
   try {
     await fonts; await prices; if (!alive()) return null; const q = quote();
-    t = totals(); if (!q.items.length || t.discount > t.sub) return null;
+    t = totals(); if (!q.items.length || t.discount > t.sub - t.offer) return null;
     const box = $('prev'), px = 330 * Math.min(3, window.devicePixelRatio || 1), nodes = plan(q).map(draw => { const cv = document.createElement('canvas'); cv.width = px; cv.height = Math.round(px * H / W); const c = cv.getContext('2d'); c.scale(px / W, px / W); draw(c); return cv; });
     box.replaceChildren(...nodes); await tick();
     const f = await makePdf(q, alive); if (!f || !alive()) return null;
@@ -562,7 +584,7 @@ function report() {
   if (sig === reported) return; reported = sig;
   parent.postMessage({ type:'seven-quote', kind:'simple', customer:q.client, phone:q.phone, total:q.net,
     items:[...q.items.map(l => ({ name:l.name, detail:l.detail || '', qty:l.qty, price:l.price, blower:!!l.blower })),
-      ...(q.discount ? [{ name:'خصم', price:-q.discount }] : []), ...(q.transport ? [{ name:'انتقالات', price:q.transport }] : [])] }, location.origin);
+      ...(q.offer ? [{ name:OFFER, price:-q.offer }] : []), ...(q.discount ? [{ name:'خصم', price:-q.discount }] : []), ...(q.transport ? [{ name:'انتقالات', price:q.transport }] : [])] }, location.origin);
 }
 /* ---------- الرسالة اللي بتروح مع العرض: فورمال وقصيرة ---------- */
 const TITLE = /^(أ\/|أ\.|أ |م\/|م\.|م |د\/|د\.|د |أستاذ|استاذ|الأستاذ|الاستاذ|مهندس|المهندس|دكتور|الدكتور|مدام|Eng|Mr|Mrs|Ms|Dr)/i;
@@ -572,7 +594,7 @@ function message() {
     'العرض ساري لمدة ' + VALID_DAYS + ' يومًا، وتحت أمر حضرتك في أي استفسار.', 'سيفن إير'].join('\n');
 }
 async function send() {
-  const t = totals(); if (t.discount > t.sub) { $('discount').focus(); return; }
+  const t = totals(); if (t.discount > t.sub - t.offer) { $('discount').focus(); return; }
   if (!ready) { $('go').textContent = 'بيتجهز'; await new Promise(r => setTimeout(r, 300)); await building; bar(); if (!ready) return; }
   const f = ready; report();
   if (!canShare(f)) return download(f);
