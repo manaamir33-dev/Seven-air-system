@@ -667,7 +667,7 @@ export function mountRep(root, ctx) {
       if (d.meeting) body += '<div class="card" style="margin-top:14px"><h3>ميتنجك الجاي</h3><div class="gsub">' + dayLbl(d.meeting.day) + ' · ' + tm(d.meeting.at_time) + '</div></div>';
       if (d.stats && Number(d.stats.answered)) body += '<div class="mut" style="margin:12px 2px 0">آخر 30 يوم: ' + num(d.stats.right) + ' إجابة صح من ' + num(d.stats.answered) + '</div>';
     }
-    root.innerHTML = '<div class="screen"><a class="gback" href="#/">‹ رجوع</a><div style="margin:2px 0 8px"><h1>سؤالك وتاسكاتك</h1><div class="gsub" style="margin-top:2px">سؤال كل يوم من شغلك، وتاسكات من ميتنجك. الكوتيشنز بتتفتح لما تخلّصهم.</div></div>' + body + '</div>';
+    root.innerHTML = '<div class="screen"><a class="gback" href="#/">‹ رجوع</a><div style="margin:2px 0 8px"><h1>سؤالك وتاسكاتك</h1><div class="gsub" style="margin-top:2px">سؤال كل يوم من شغلك، وتاسكات من ميتنجك.</div></div>' + body + '</div>';
     Object.keys(vals).forEach((id) => { const el = root.querySelector('#' + CSS.escape(id)); if (el && vals[id] !== '') el.value = vals[id]; });
   }
   root.addEventListener('click', async (ev) => {
