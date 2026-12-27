@@ -492,3 +492,17 @@ html { overflow-x: clip; }
 .hero .chipm { min-width: 0; } .hero .chipm .v { font-size: 17px; white-space: nowrap; }
 .tiles .tile:not(.wide) { min-width: 0; }
 .gw .grow > .grow { display: block !important; }
+
+/* money sheets: say what it was first, then one big amount */
+.mk { display: flex; flex-direction: column; background: #fff; border-radius: 20px; box-shadow: var(--lift); overflow: hidden; margin-bottom: 20px; }
+.mk button { display: flex; align-items: center; gap: 12px; padding: 13px 16px; text-align: start; transition: background .2s; } .mk button + button { border-top: 1px solid var(--hair); }
+.mk .m-ic { width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; background: #EEF2FA; color: #1B43A8; flex: none; }
+.mk .grow { flex: 1; } .mk b { display: block; font-size: 15.5px; font-weight: 500; } .mk small { display: block; font-size: 13px; color: var(--text2); }
+.mk button.on { background: #F1F5FE; } .mk button.on b { font-weight: 600; color: #041A5B; } .mk button.on .m-ic { background: linear-gradient(170deg, #17388F, #041650); color: #fff; }
+.amt-in { font-size: 27px !important; font-weight: 600; letter-spacing: -.02em; height: 64px; text-align: center !important; }
+.choice.cats button { min-height: 44px; flex: 0 1 auto; padding: 8px 14px; } .choice.cats b { font-size: 14px; font-weight: 400; }
+.due { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 6px 18px; } .due span { color: var(--text2); } .due b { font-size: 22px; letter-spacing: -.02em; }
+.hintline { font-size: 14px; color: #87570F; margin: -4px 6px 14px; }
+.field .fl { font-size: 14px; color: var(--text); font-weight: 400; }
+.mk .chg { font-size: 13.5px; color: #1F4FC0; } .choice button { flex-basis: 40%; }
+.quick button { min-height: 92px; padding: 14px; gap: 8px; font-weight: 400; }
