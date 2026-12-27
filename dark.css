@@ -1,0 +1,340 @@
+/* 27 Dec 2026: the staff app at night, for whoever chooses it. Soft graphite, not navy: navy is only the accent.
+   Made by dark.py from light.css, so the two never drift apart. Does nothing unless <html data-theme="dark">. */
+:root[data-theme=dark] {
+  --night: #11141A; --bg: #11141A; --paper: #11141A; --s1: #1B1F27; --s2: #262B36; --s3: #3B4252; --ring: #11141A; --ac1: #3059C9; --ac2: #274BB0;
+  --glass: #1B1F27; --glass2: #262B36; --line: rgba(255, 255, 255, .08); --line2: rgba(255, 255, 255, .14); --hair: rgba(255, 255, 255, .075);
+  --text: #E6E8EE; --text2: #AEB4C2; --text3: #969DAE; --ice: #AFC4FF; --blue: #AFC4FF; --green: #76D4A5; --amber: #ECC070; --red: #FF8E98; --pale: #FF9DA5;
+  --lift: 0 1px 1px rgba(0, 0, 0, .2), 0 14px 30px -22px rgba(0, 0, 0, .7);
+  --plate: repeating-linear-gradient(180deg, rgba(255, 255, 255, .035) 0 1px, rgba(255, 255, 255, 0) 1px 9px, rgba(0, 0, 0, .13) 9px 10px), linear-gradient(168deg, #28396F 0%, #1D2A55 45%, #172144 100%);
+  color-scheme: dark;
+}
+html[data-theme=dark], [data-theme=dark] body { background: #11141A; }
+[data-theme=dark] body { color: var(--text); }
+[data-theme=dark] body::before { background: #11141A; }
+:where([data-theme=dark]) .tile .t-ic { background: rgba(255, 255, 255, 0.099) }
+:where([data-theme=dark]) .tile.warn .t-ic { color: #FF9DA5 }
+:where([data-theme=dark]) .job .hour { color: var(--text); background: rgba(255, 255, 255, 0.09); border: 1px solid rgba(255, 255, 255, 0.135) }
+:where([data-theme=dark]) .pill { background: rgba(255, 255, 255, 0.099) }
+:where([data-theme=dark]) .pill.blue { background: rgba(255, 255, 255, 0.135); color: var(--ice) }
+:where([data-theme=dark]) .pill.ice { background: rgba(255, 255, 255, 0.135) }
+:where([data-theme=dark]) .pill.green { color: #76D4A5 }
+:where([data-theme=dark]) .pill.amber { color: #ECC070 }
+:where([data-theme=dark]) .pill.red { color: #FF9DA5 }
+:where([data-theme=dark]) .bar { background: rgba(255, 255, 255, 0.081) }
+:where([data-theme=dark]) .note.red { color: #FF9DA5 }
+:where([data-theme=dark]) .note.amber { color: #ECC070 }
+:where([data-theme=dark]) .note.ice { background: rgba(255, 255, 255, 0.073) }
+:where([data-theme=dark]) .wcard .w-ic { color: #76D4A5 }
+:where([data-theme=dark]) .wcard.off .w-ic { background: rgba(255, 255, 255, 0.064) }
+:where([data-theme=dark]) .wcard.sus .w-ic { color: #ECC070 }
+:where([data-theme=dark]) .cm { background: rgba(255, 255, 255, 0.046) }
+:where([data-theme=dark]) .btn.danger { color: #FF9DA5 }
+:where([data-theme=dark]) .menu .m-ic { background: rgba(255, 255, 255, 0.099) }
+:where([data-theme=dark]) .menu .red { color: #FF9DA5 }
+:where([data-theme=dark]) .menu .red .m-ic { color: #FF9DA5 }
+:where([data-theme=dark]) .in { background: rgba(255, 255, 255, 0.055) }
+:where([data-theme=dark]) .in:focus { border-color: rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.073) }
+:where([data-theme=dark]) .tog { background: rgba(255, 255, 255, 0.046) }
+:where([data-theme=dark]) .tog .tk { background: rgba(255, 255, 255, 0.135) }
+:where([data-theme=dark]) .seg { background: rgba(255, 255, 255, 0.05) }
+:where([data-theme=dark]) .choice button { background: rgba(255, 255, 255, 0.046) }
+:where([data-theme=dark]) .sheet-grip { background: rgba(255, 255, 255, 0.189) }
+:where([data-theme=dark]) .sheet-head .x { background: rgba(255, 255, 255, 0.073) }
+:where([data-theme=dark]) .big-code { background: rgba(255, 255, 255, 0.064) }
+:where([data-theme=dark]) .dock { border: 1px solid rgba(255, 255, 255, 0.135) }
+:where([data-theme=dark]) .dock a.on { color: var(--text) }
+:where([data-theme=dark]) .skel { background: linear-gradient(90deg, rgba(255, 255, 255, 0.046), rgba(255, 255, 255, 0.081), rgba(255, 255, 255, 0.046)) }
+:where([data-theme=dark]) .neg { color: #FF9DA5 }
+:where([data-theme=dark]) .pos { color: #76D4A5 }
+:where([data-theme=dark]) .amt.pos .money .n { color: #76D4A5 }
+:where([data-theme=dark]) .amt.neg .money .n { color: #FF9DA5 }
+:where([data-theme=dark]) .tile.reserve { border-color: rgba(255, 255, 255, 0.189) }
+:where([data-theme=dark]) .tile.reserve .t-ic { background: rgba(255, 255, 255, 0.081); color: var(--text) }
+:where([data-theme=dark]) .vote { background: rgba(255, 255, 255, 0.064) }
+:where([data-theme=dark]) .vote.yes { color: #76D4A5 }
+:where([data-theme=dark]) .vote.no { color: #FF9DA5 }
+:where([data-theme=dark]) .quick .m-ic { background: rgba(255, 255, 255, 0.117) }
+:where([data-theme=dark]) .tgrid th.today { color: var(--text) }
+:where([data-theme=dark]) .cell { background: rgba(255, 255, 255, 0.055) }
+:where([data-theme=dark]) .cell.present { color: #76D4A5 }
+:where([data-theme=dark]) .cell.absent { color: #FF9DA5 }
+:where([data-theme=dark]) .cell.unpaid { background: rgba(255, 255, 255, 0.135) }
+:where([data-theme=dark]) .cell.future { background: rgba(255, 255, 255, 0.032) }
+:where([data-theme=dark]) .tbar { background: rgba(255, 255, 255, 0.117) }
+:where([data-theme=dark]) .tbar .m50, :where([data-theme=dark]) .tbar .m100 { background: rgba(255, 255, 255, 0.22) }
+:where([data-theme=dark]) .qitems span { background: rgba(255, 255, 255, 0.064) }
+:where([data-theme=dark]) .dayrow .dnum { background: rgba(255, 255, 255, 0.055) }
+:where([data-theme=dark]) .owed { background: rgba(255, 255, 255, 0.046) }
+:where([data-theme=dark]) .meet { color: #76D4A5 }
+:where([data-theme=dark]) .meet.open { color: #ECC070 }
+:where([data-theme=dark]) .codeerr { color: #FF9DA5 }
+:where([data-theme=dark]) .codeshow { background: rgba(255, 255, 255, 0.064); border: 1px dashed rgba(255, 255, 255, 0.22) }
+:where([data-theme=dark]) .codeshow { background: rgba(255, 255, 255, 0.064); border: 1px dashed rgba(255, 255, 255, 0.22) }
+:where([data-theme=dark]) .choice button.debtc:not(.on) b { color: var(--ice) }
+:where([data-theme=dark]) .callr { color: #76D4A5 }
+:where([data-theme=dark]) .callr.off { background: rgba(255, 255, 255, 0.064) }
+:where([data-theme=dark]) .callr.off.ring { color: #ECC070 }
+:where([data-theme=dark]) .rung { color: #ECC070 }
+:where([data-theme=dark]) .rung.moved { color: var(--ice) }
+:where([data-theme=dark]) .mafter.ok { color: #76D4A5 }
+:where([data-theme=dark]) .mafter.bad { color: #FF9DA5 }
+:where([data-theme=dark]) button.rungall { background: rgba(255, 255, 255, 0.036) }
+:where([data-theme=dark]) .ibtn.callbig { color: #76D4A5 }
+:where([data-theme=dark]) .ibtn.callbig .ib-c { color: #76D4A5 }
+:where([data-theme=dark]) .cq-ic { color: #76D4A5 }
+:where([data-theme=dark]) .cq-opt.on { color: #FF9DA5 }
+:where([data-theme=dark]) .cq-opt.yes.on { color: #76D4A5 }
+:where([data-theme=dark]) .st { background: rgba(255, 255, 255, 0.055) }
+:where([data-theme=dark]) .st.bad b { color: #FF9DA5 }
+:where([data-theme=dark]) .prio.hot { color: #FF9DA5 }
+:where([data-theme=dark]) .prio.warm { color: #ECC070 }
+:where([data-theme=dark]) .trash:active { color: #FF9DA5 }
+:where([data-theme=dark]) .btn.danger { color: #FF9DA5 }
+:where([data-theme=dark]) .dl.good { color: #76D4A5 }
+:where([data-theme=dark]) .dl.bad { color: #FF9DA5 }
+:where([data-theme=dark]) .how-n { background: rgba(255, 255, 255, 0.135) }
+:where([data-theme=dark]) .fl-job b { color: var(--text); border: 1px solid rgba(255, 255, 255, 0.189) }
+:where([data-theme=dark]) .fl-card.on { border-color: rgba(255, 255, 255, 0.22) }
+:where([data-theme=dark]) .fl-jobs .fl-job .n { background: rgba(255, 255, 255, 0.135) }
+:where([data-theme=dark]) .cell.sh.set { background: rgba(255, 255, 255, 0.171); color: var(--ice) }
+:where([data-theme=dark]) .cell.sh.off { color: #ECC070 }
+:where([data-theme=dark]) .ms-d.today { border-color: rgba(255, 255, 255, 0.22) }
+:where([data-theme=dark]) .ms-d.off b { color: #ECC070 }
+:where([data-theme=dark]) .st-c.amber { color: #ECC070 }
+:where([data-theme=dark]) .st-c.red { color: #FF9DA5 }
+:where([data-theme=dark]) .st-c.ok { color: #76D4A5 }
+:where([data-theme=dark]) .td-ic { background: rgba(255, 255, 255, 0.064) }
+:where([data-theme=dark]) .td-ic.red { color: #FF9DA5 }
+:where([data-theme=dark]) .td-ic.amber { color: #ECC070 }
+:where([data-theme=dark]) .td-ic.ok { color: #76D4A5 }
+:where([data-theme=dark]) .td-n.red { color: #FF9DA5 }
+:where([data-theme=dark]) .td-n.amber { color: #ECC070 }
+:where([data-theme=dark]) .mc-bar { background: rgba(255, 255, 255, 0.081) }
+:where([data-theme=dark]) .kbtn { background: rgba(255, 255, 255, 0.046) }
+:where([data-theme=dark]) .stbtn { background: rgba(255, 255, 255, 0.055) }
+:where([data-theme=dark]) .chip.bad:not(.on) { color: #FF9DA5 }
+:where([data-theme=dark]) .qsum em.bad { color: #FF9DA5 }
+:where([data-theme=dark]) .note.green { color: #76D4A5 }
+:where([data-theme=dark]) .rv-unit { background: rgba(255, 255, 255, 0.028) }
+:where([data-theme=dark]) .rv-x { background: rgba(255, 255, 255, 0.064) }
+:where([data-theme=dark]) .rv-sz button { background: rgba(255, 255, 255, 0.046) }
+:where([data-theme=dark]) .rv-exp { background: rgba(255, 255, 255, 0.073) }
+:where([data-theme=dark]) .rv-it small { color: #ECC070 }
+:where([data-theme=dark]) .rv-it.gen .grow { color: #ECC070 }
+:where([data-theme=dark]) .rv-q { background: rgba(255, 255, 255, 0.055) }
+:where([data-theme=dark]) .rv-flags { color: #FF9DA5 }
+:where([data-theme=dark]) .rv-pi { background: rgba(255, 255, 255, 0.036) }
+:where([data-theme=dark]) .rv-pi small.neg { color: #FF9DA5 }
+:where([data-theme=dark]) .rv-si { background: rgba(255, 255, 255, 0.099) }
+:where([data-theme=dark]) .rv-strip.red .rv-si { color: #FF9DA5 }
+:where([data-theme=dark]) .rv-dev { background: rgba(255, 255, 255, 0.028) }
+:where([data-theme=dark]) .rv-k { background: rgba(255, 255, 255, 0.135) }
+:where([data-theme=dark]) .rv-b2b { background: rgba(255, 255, 255, 0.046) }
+:where([data-theme=dark]) .rv-ra button { background: rgba(255, 255, 255, 0.046) }
+:where([data-theme=dark]) .fchip { background: rgba(255, 255, 255, 0.055) }
+:where([data-theme=dark]) .menu button.on { color: var(--text) }
+:where([data-theme=dark]) .kv-edit { background: rgba(255, 255, 255, 0.055) }
+:where([data-theme=dark]) .latebar { color: #FF9DA5 }
+:where([data-theme=dark]) :is(.hero, .mcard, .nextc, .prog, .phero, .cq-head, .wanudge, .party, .qbar, .boot, .login) { color: var(--text) }
+:where([data-theme=dark]) .boot, :where([data-theme=dark]) .login { background: linear-gradient(180deg, #0A1F5E, #050E27 75%) }
+:where([data-theme=dark]) .card, :where([data-theme=dark]) .row, :where([data-theme=dark]) .tile, :where([data-theme=dark]) .shift, :where([data-theme=dark]) .codebox, :where([data-theme=dark]) .quick button, :where([data-theme=dark]) .ibtn, :where([data-theme=dark]) .fl-card { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.07), 0 6px 18px -12px rgba(0, 0, 0, 0.252) }
+:where([data-theme=dark]) .row.red { box-shadow: inset 3px 0 0 var(--red) }
+:where([data-theme=dark])[dir=rtl] .row.red { box-shadow: inset -3px 0 0 var(--red) }
+:where([data-theme=dark]) .hero, :where([data-theme=dark]) .nextc, :where([data-theme=dark]) .prog { box-shadow: 0 16px 34px -20px rgba(4, 26, 91, .7) }
+:where([data-theme=dark]) .avatar { color: #fff }
+:where([data-theme=dark]) .btn.primary { background: var(--ac2); color: #fff; box-shadow: 0 10px 22px -12px rgba(0, 0, 0, 0.6) }
+:where([data-theme=dark]) :is(.hero, .mcard, .nextc, .prog, .phero, .cq-head, .wanudge, .party, .qbar, .boot, .login) .btn.primary, :where([data-theme=dark]) .nextc .callgo, :where([data-theme=dark]) .phero .btn.primary { background: #fff; color: #041A5B; box-shadow: none }
+:where([data-theme=dark]) .btn.green { background: #127A4B; color: #fff }
+:where([data-theme=dark]) .seg { background: rgba(255, 255, 255, 0.084) }
+:where([data-theme=dark]) .seg button.on, :where([data-theme=dark]) .chip.on, :where([data-theme=dark]) .hubnav a.on, :where([data-theme=dark]) .choice button.on, :where([data-theme=dark]) .kbtn.on, :where([data-theme=dark]) .pill.white { background: var(--ac2); color: #fff; border-color: var(--ac2) }
+:where([data-theme=dark]) .choice button.on small, :where([data-theme=dark]) .kbtn.on small { color: rgba(255, 255, 255, .8) }
+:where([data-theme=dark]) .choice button.on b, :where([data-theme=dark]) .kbtn.on b { color: #fff }
+:where([data-theme=dark]) .choice button.debtc:not(.on) b { color: var(--ice) }
+:where([data-theme=dark]) .in, :where([data-theme=dark]) .search .in { background: var(--s1) }
+:where([data-theme=dark]) .in:focus { background: var(--s1); border-color: var(--ac1) }
+:where([data-theme=dark]) .tog, :where([data-theme=dark]) .choice button, :where([data-theme=dark]) .kbtn, :where([data-theme=dark]) .stbtn, :where([data-theme=dark]) .rv-sz button { background: var(--s1) }
+:where([data-theme=dark]) .tog .tk { background: var(--s3) }
+:where([data-theme=dark]) .tog.on .tk { background: #127A4B }
+:where([data-theme=dark]) .bar, :where([data-theme=dark]) .tbar, :where([data-theme=dark]) .mc-bar { background: rgba(255, 255, 255, 0.136) }
+:where([data-theme=dark]) .bar i, :where([data-theme=dark]) .tbar i, :where([data-theme=dark]) .mc-bar i, :where([data-theme=dark])[dir=rtl] .bar i, :where([data-theme=dark])[dir=rtl] .tbar i { background: linear-gradient(90deg, var(--ac1), var(--ac2)) }
+:where([data-theme=dark]) .hero .bar, :where([data-theme=dark]) .hero .tbar { background: rgba(255, 255, 255, .16) }
+:where([data-theme=dark]) .hero .bar i, :where([data-theme=dark]) .hero .tbar i, :where([data-theme=dark])[dir=rtl] .hero .bar i, :where([data-theme=dark])[dir=rtl] .hero .tbar i { background: linear-gradient(270deg, #9FB8FF, #fff) }
+:where([data-theme=dark]) .bar.full i { background: #127A4B }
+:where([data-theme=dark]) .tbar .m50, :where([data-theme=dark]) .tbar .m100 { background: rgba(0, 0, 0, .62) }
+:where([data-theme=dark]) .tile.reserve { background: var(--s1); border-color: var(--line2) }
+:where([data-theme=dark]) .tile.reserve .t-ic { background: rgba(255, 255, 255, 0.094); color: var(--ice) }
+:where([data-theme=dark]) .cell i { background: var(--ac2); color: #fff }
+:where([data-theme=dark]) .cell i.minus { background: #CF3440 }
+:where([data-theme=dark]) .tgrid th.today { color: var(--ice) }
+:where([data-theme=dark]) .ms-d.today { border-color: var(--ac1) }
+:where([data-theme=dark]) .ttl-now { color: var(--text) }
+:where([data-theme=dark]) .sheet { background: var(--s2); border-color: var(--s1); box-shadow: 0 -20px 60px -20px rgba(0, 0, 0, 0.56) }
+:where([data-theme=dark]) .sheet-wrap { background: rgba(0, 0, 0, .62) }
+:where([data-theme=dark]) .sheet-grip { background: var(--s3) }
+:where([data-theme=dark]) .actionbar { background: linear-gradient(0deg, rgba(17, 20, 26, 0.98) 55%, rgba(237, 241, 247, 0)) }
+:where([data-theme=dark]) .dock { background: rgba(17, 20, 26, 0.98); border-color: rgba(255, 255, 255, 0.136); box-shadow: 0 14px 34px -14px rgba(0, 0, 0, 0.6) }
+:where([data-theme=dark]) .dock a.on { color: var(--ice) }
+:where([data-theme=dark]) .dock a.on::after { background: var(--ac2) }
+:where([data-theme=dark]) .dock .add { background: var(--ac2); color: #fff; box-shadow: 0 10px 22px -8px rgba(0, 0, 0, 0.6), 0 0 0 5px var(--ring) }
+:where([data-theme=dark]) .hubnav { background: rgba(17, 20, 26, 0.95) }
+:where([data-theme=dark]) .hubnav a { background: var(--s1) }
+:where([data-theme=dark]) .toast { box-shadow: 0 18px 40px -14px rgba(0, 0, 0, 0.6); border: 1px solid var(--line2) }
+:where([data-theme=dark]) .toast.err { border-color: rgba(238, 93, 103, .45) }
+:where([data-theme=dark]) .msg { background: rgba(69, 196, 139, 0.15); border-color: rgba(69, 196, 139, 0.3) }
+:where([data-theme=dark]) .latebar { background: rgba(238, 93, 103, 0.15) }
+:where([data-theme=dark]) .skel { background: linear-gradient(90deg, var(--s2), var(--s2), var(--s2)) }
+:where([data-theme=dark]) .fl-map, :where([data-theme=dark]) .fl-map .leaflet-container { background: var(--s2) }
+:where([data-theme=dark]) .inv-pic { box-shadow: 0 4px 14px rgba(0, 0, 0, 0.168) }
+:where([data-theme=dark]) .qframe, :where([data-theme=dark]) .callq { background: var(--s2) }
+:where([data-theme=dark]) .round .dot { box-shadow: 0 0 0 2px var(--ring) }
+:where([data-theme=dark]) .callr { background: #127A4B; color: #fff; border-color: #127A4B }
+:where([data-theme=dark]) .callr.off { background: var(--s2) }
+:where([data-theme=dark]) .callr.off.ring { background: rgba(233, 178, 92, 0.15); color: #ECC070 }
+:where([data-theme=dark]) .nextc .btn.ghost { color: #fff }
+:where([data-theme=dark]) .opt.ok .ix { color: #fff !important }
+:where([data-theme=dark]) .pushbtn { box-shadow: none }
+:where([data-theme=dark]) .ibtn.callbig, :where([data-theme=dark]) .ibtn.callbig .ib-c { color: #76D4A5 }
+:where([data-theme=dark]) .card, :where([data-theme=dark]) .row, :where([data-theme=dark]) .tile, :where([data-theme=dark]) .shift, :where([data-theme=dark]) .codebox, :where([data-theme=dark]) .quick button, :where([data-theme=dark]) .ibtn, :where([data-theme=dark]) .fl-card, :where([data-theme=dark]) .qcard { border-color: transparent; box-shadow: var(--lift) }
+:where([data-theme=dark]) .list:has(> .crow) { background: var(--s1); box-shadow: var(--lift) }
+:where([data-theme=dark]) .list > .crow { background: none; box-shadow: none; border: 0 }
+:where([data-theme=dark]) .list > .crow + .crow { border-top: 1px solid var(--hair) }
+:where([data-theme=dark]) .hero, :where([data-theme=dark]) .nextc { background: var(--plate); border: 0; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 0 0 1px rgba(160, 188, 255, .12), 0 26px 44px -28px rgba(4, 20, 80, .85) }
+:where([data-theme=dark]) .hero::before { background: linear-gradient(100deg, transparent 30%, rgba(190, 212, 255, .13) 48%, transparent 66%) }
+:where([data-theme=dark]) .hero .split { border-top: 1px solid rgba(200, 216, 255, .16) }
+:where([data-theme=dark]) .hero .chipm { background: none; border: 0 }
+:where([data-theme=dark]) .hero .chipm + .chipm { border-inline-start: 1px solid rgba(200, 216, 255, .16) }
+:where([data-theme=dark]) .nextc .btn.ghost { background: rgba(255, 255, 255, .08); border-color: rgba(200, 216, 255, .22) }
+:where([data-theme=dark]) .stgrid { border-top: 1px solid var(--hair) }
+:where([data-theme=dark]) .st, :where([data-theme=dark]) .st.bad { background: none }
+:where([data-theme=dark]) .st + .st { border-inline-start: 1px solid var(--hair) }
+:where([data-theme=dark]) .st.bad b, :where([data-theme=dark]) .td-n.red { color: #FF9DA5 }
+:where([data-theme=dark]) .tile.warn { background: var(--s1); border-color: transparent }
+:where([data-theme=dark]) .tile.warn .t-ic { background: rgba(238, 93, 103, 0.15); color: #FF9DA5 }
+:where([data-theme=dark]) .tile.warn .t-n { color: #FF9DA5 }
+:where([data-theme=dark]) .tile.warn .t-l { color: var(--text2) !important }
+:where([data-theme=dark]) .pill { background: var(--s2); color: var(--text2) }
+:where([data-theme=dark]) .pill.blue, :where([data-theme=dark]) .pill.ice { background: var(--s2); color: var(--ice) }
+:where([data-theme=dark]) .pill.green { background: rgba(69, 196, 139, 0.15); color: #76D4A5 }
+:where([data-theme=dark]) .pill.amber { background: rgba(233, 178, 92, 0.15); color: #ECC070 }
+:where([data-theme=dark]) .pill.red { background: rgba(238, 93, 103, 0.15); color: #FF9DA5 }
+:where([data-theme=dark]) .shift.on { background: var(--s1) }
+:where([data-theme=dark]) .shift.on .lbl::before { background: #1E9E66; box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.196) }
+:where([data-theme=dark]) .latebar { background: var(--s1); border-color: transparent; box-shadow: var(--lift); color: #FF9DA5 }
+:where([data-theme=dark]) .seg { background: var(--s2); border-color: transparent }
+:where([data-theme=dark]) .seg button.on { background: var(--s1); color: var(--ice); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), 0 5px 12px -6px rgba(0, 0, 0, 0.392) }
+:where([data-theme=dark]) .chip { background: var(--s1); border-color: transparent; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.098) }
+:where([data-theme=dark]) .btn.primary { background: linear-gradient(180deg, var(--ac1), var(--ac2)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 12px 22px -14px rgba(0, 0, 0, 0.6) }
+:where([data-theme=dark]) .btn.ghost { background: var(--s1); border-color: var(--line2) }
+:where([data-theme=dark]) .card .btn.ghost, :where([data-theme=dark]) .qcard .btn.ghost, :where([data-theme=dark]) .shift .btn.ghost { background: var(--s2); border-color: transparent }
+:where([data-theme=dark]) .in { border-color: transparent; box-shadow: inset 0 0 0 1px var(--line2) }
+:where([data-theme=dark]) .in:focus { box-shadow: inset 0 0 0 1.5px var(--ice) }
+:where([data-theme=dark]) .search .in { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.098) }
+:where([data-theme=dark]) .round { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.098); border-color: transparent }
+:where([data-theme=dark]) .avatar { background: var(--s2); color: var(--ice); border-color: transparent }
+:where([data-theme=dark]) .stbtn { border-color: transparent; background: var(--s2) }
+:where([data-theme=dark]) .callr { background: var(--ac2); border-color: transparent; box-shadow: 0 8px 14px -9px rgba(0, 0, 0, 0.6) }
+:where([data-theme=dark]) .menu .m-ic, :where([data-theme=dark]) .tile .t-ic, :where([data-theme=dark]) .quick .m-ic, :where([data-theme=dark]) .td-ic { background: var(--s2) }
+:where([data-theme=dark]) .pushbtn { background: var(--s1); color: #ECC070; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.098) }
+:where([data-theme=dark]) .hubnav { background: rgba(17, 20, 26, 0.94); border-bottom-color: var(--hair) }
+:where([data-theme=dark]) .hubnav a, :where([data-theme=dark]) .hubnav a.on { background: none; border: 0; box-shadow: none }
+:where([data-theme=dark]) .hubnav a { color: var(--text2) }
+:where([data-theme=dark]) .hubnav a.on { color: var(--ice); box-shadow: inset 0 -2.5px 0 var(--ice) }
+:where([data-theme=dark]) .dock { border-color: rgba(17, 20, 26, 0.9); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.07), 0 22px 40px -20px rgba(0, 0, 0, 0.6); background: rgba(17, 20, 26, 0.97) }
+:where([data-theme=dark]) .dock .add { background: linear-gradient(170deg, var(--ac1), var(--ac2)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 14px 22px -12px rgba(0, 0, 0, 0.6), 0 0 0 5px var(--ring) }
+:where([data-theme=dark]) .prog.care, :where([data-theme=dark]) .prog.partners, :where([data-theme=dark]) .prog.fleet { background: var(--s1); border-color: transparent; box-shadow: var(--lift); color: var(--text) }
+:where([data-theme=dark]) .prog.care small, :where([data-theme=dark]) .prog.partners small, :where([data-theme=dark]) .prog.fleet small { color: var(--text2) }
+:where([data-theme=dark]) .prog .pg-ic { background: linear-gradient(170deg, var(--ac1), var(--ac2)); border-color: transparent; color: #fff }
+:where([data-theme=dark]) .sheet { background: var(--s2) }
+:where([data-theme=dark]) .kbtn, :where([data-theme=dark]) .choice button, :where([data-theme=dark]) .tog { border-color: transparent; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.112) }
+:where([data-theme=dark]) .kbtn.on, :where([data-theme=dark]) .choice button.on { background: linear-gradient(180deg, var(--ac1), var(--ac2)) }
+:where([data-theme=dark]) .kbtn.wide { background: var(--s1); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.112) }
+:where([data-theme=dark]) .kbtn.wide svg { color: #76D4A5 }
+:where([data-theme=dark]) .ibtn.callbig { background: linear-gradient(180deg, var(--ac1), var(--ac2)) }
+:where([data-theme=dark]) .ibtn.callbig, :where([data-theme=dark]) .ibtn.callbig .ib-c, :where([data-theme=dark]) .ibtn.callbig .ib-l { color: #fff }
+:where([data-theme=dark]) .fchip { background: var(--s1); border-color: transparent; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.098) }
+:where([data-theme=dark]) .shift.on { border-color: transparent }
+:where([data-theme=dark]) .job .hour { background: var(--s2); border-color: transparent; color: var(--ice) }
+:where([data-theme=dark]) .job .hour.none { background: none; border-color: rgba(233, 178, 92, 0.48); color: #ECC070 }
+:where([data-theme=dark]) .note.amber { background: rgba(233, 178, 92, 0.15); border-color: transparent; color: #ECC070 }
+:where([data-theme=dark]) .note.red { background: rgba(238, 93, 103, 0.15); border-color: transparent; color: #FF9DA5 }
+:where([data-theme=dark]) .note.green { background: rgba(69, 196, 139, 0.15); border-color: transparent; color: #76D4A5 }
+:where([data-theme=dark]) .fchip.on { background: var(--ac2); color: #fff; border-color: transparent }
+:where([data-theme=dark]) .hero .money .c, :where([data-theme=dark]) .hero .chipm .v .c, :where([data-theme=dark]) .hero .tlab { color: rgba(225, 233, 255, .74) }
+:where([data-theme=dark]) .top.hello .hi { color: var(--text2) }
+:where([data-theme=dark]) .fine { color: var(--text3) }
+:where([data-theme=dark]) .hero .lbl { color: rgba(225, 233, 255, .84) }
+:where([data-theme=dark]) .hero .split { border-top: 0 }
+:where([data-theme=dark]) .cbar i { background: rgba(255, 255, 255, .92) }
+:where([data-theme=dark]) .cbar i + i { background: rgba(160, 188, 255, .5) }
+:where([data-theme=dark]) .tiles:has(> .tile.wide):not(:has(> .tile:not(.wide))) { background: var(--s1); box-shadow: var(--lift) }
+:where([data-theme=dark]) .tiles:has(> .tile.wide):not(:has(> .tile:not(.wide))) > .tile.wide { background: none; box-shadow: none; border: 0 }
+:where([data-theme=dark]) .tiles:has(> .tile.wide):not(:has(> .tile:not(.wide))) > .tile.wide + .tile.wide { border-top: 1px solid var(--hair) }
+:where([data-theme=dark]) .tiles:has(> .tile.wide):not(:has(> .tile:not(.wide))) > .tile.wide .t-l { color: var(--text) !important }
+:where([data-theme=dark]) .tiles.duo { background: var(--s1); box-shadow: var(--lift) }
+:where([data-theme=dark]) .tiles.duo .tile { background: none; box-shadow: none; border: 0 }
+:where([data-theme=dark]) .tiles.duo .tile + .tile { border-inline-start: 1px solid var(--hair) }
+:where([data-theme=dark]) .pbar .net, :where([data-theme=dark]) .dot.net { background: var(--ac1) }
+:where([data-theme=dark]) .pbar .exp, :where([data-theme=dark]) .dot.exp { background: var(--s3) }
+:where([data-theme=dark]) .crm-main .none { color: var(--text3) }
+:where([data-theme=dark]) .ticks i { background: var(--s2) }
+:where([data-theme=dark]) .ticks i.on { background: var(--ac1) }
+:where([data-theme=dark]) .st b small { color: var(--text2) }
+:where([data-theme=dark]) .qline { color: var(--text2) }
+:where([data-theme=dark]) .q-act { border-top: 1px solid var(--hair) }
+:where([data-theme=dark]) .q-act > .btn:first-child { color: var(--ice) }
+:where([data-theme=dark]) .job .hour { background: none; color: var(--text) }
+:where([data-theme=dark]) .job .hour svg { color: var(--ice) }
+:where([data-theme=dark]) .day-h { color: var(--text) }
+:where([data-theme=dark]) .mg-h { color: var(--text) }
+:where([data-theme=dark]) .tiles.work { background: var(--s1); box-shadow: var(--lift) }
+:where([data-theme=dark]) .tiles.work .tile { background: none; border: 0; box-shadow: none }
+:where([data-theme=dark]) .tiles.work .tile:nth-child(n+4) { border-top: 1px solid var(--hair) }
+:where([data-theme=dark]) .tiles.work .tile:not(:nth-child(3n+1)) { border-inline-start: 1px solid var(--hair) }
+:where([data-theme=dark]) .list.feed { background: var(--s1); box-shadow: var(--lift) }
+:where([data-theme=dark]) .list.feed .row { background: none; border: 0; box-shadow: none }
+:where([data-theme=dark]) .list.feed .frow + .frow { border-top: 1px solid var(--hair) }
+:where([data-theme=dark]) .list.feed .round { background: var(--s2); box-shadow: none; color: var(--ice) }
+:where([data-theme=dark]) .tile .t-ic, :where([data-theme=dark]) .menu .m-ic, :where([data-theme=dark]) .td-ic, :where([data-theme=dark]) .quick .m-ic { color: var(--ice) }
+:where([data-theme=dark]) .tile.warn .t-ic, :where([data-theme=dark]) .td-ic.red { color: #FF9DA5 }
+:where([data-theme=dark]) .td-ic.amber { color: #ECC070 }
+:where([data-theme=dark]) .menu .red .m-ic { background: rgba(238, 93, 103, 0.15); color: #FF9DA5 }
+:where([data-theme=dark]) .seg.thumbed .thumb { background: var(--s1); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), 0 5px 12px -6px rgba(0, 0, 0, 0.392) }
+:where([data-theme=dark]) .seg.thumbed button { background: none !important; box-shadow: none !important }
+:where([data-theme=dark]) .crow:active, :where([data-theme=dark]) .td-row:active, :where([data-theme=dark]) .menu a:active, :where([data-theme=dark]) .menu button:active, :where([data-theme=dark]) .list.feed .row:active { background: var(--s2) }
+:where([data-theme=dark]) .myshifts { background: var(--s1); box-shadow: var(--lift) }
+:where([data-theme=dark]) .wk-h span { color: var(--text2) }
+:where([data-theme=dark]) .wk-x span { background: var(--s2); color: var(--ice) }
+:where([data-theme=dark]) .wk-x .off { background: rgba(233, 178, 92, 0.15); color: #ECC070 }
+:where([data-theme=dark]) .myshifts .btn.ghost { background: var(--s2); border-color: transparent }
+:where([data-theme=dark]) .job .who { color: var(--text3) }
+:where([data-theme=dark]) .mk { background: var(--s1); box-shadow: var(--lift) }
+:where([data-theme=dark]) .mk button + button { border-top: 1px solid var(--hair) }
+:where([data-theme=dark]) .mk .m-ic { background: var(--s2); color: var(--ice) }
+:where([data-theme=dark]) .mk small { color: var(--text2) }
+:where([data-theme=dark]) .mk button.on { background: var(--s2) }
+:where([data-theme=dark]) .mk button.on b { color: var(--ice) }
+:where([data-theme=dark]) .mk button.on .m-ic { background: linear-gradient(170deg, var(--ac1), var(--ac2)); color: #fff }
+:where([data-theme=dark]) .due span { color: var(--text2) }
+:where([data-theme=dark]) .hintline { color: #ECC070 }
+:where([data-theme=dark]) .field .fl { color: var(--text) }
+:where([data-theme=dark]) .mk .chg { color: var(--ice) }
+:where([data-theme=dark]) .thm { background: var(--s1); box-shadow: var(--lift) }
+:where([data-theme=dark]) .thm small { color: var(--text2) }
+/* the few places where turning the colour is not enough */
+[data-theme=dark] :is(.hubnav a.on, .dock a.on) { color: var(--ice); }
+[data-theme=dark] .hubnav a.on { box-shadow: inset 0 -2.5px 0 var(--ice); }
+[data-theme=dark] .dock a.on::after, [data-theme=dark] .ticks i.on, [data-theme=dark] .pbar .net, [data-theme=dark] .dot.net { background: #8FABF7; }
+[data-theme=dark] :is(.seg button.on, .seg .thumb) { background: #3B4252; color: #fff; }
+[data-theme=dark] .seg { background: #1B1F27; }
+[data-theme=dark] .sheet { background: #171A21; border-color: rgba(255, 255, 255, .07); }
+[data-theme=dark] .toast { background: #E6E8EE; color: #0F1C3F; }
+[data-theme=dark] .toast.err { background: #45181F; color: #FFD0D4; }
+[data-theme=dark] .dock { background: rgba(36, 41, 52, .98); border-color: rgba(255, 255, 255, .08); box-shadow: 0 18px 34px -14px #000; }
+[data-theme=dark] .dock .add { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 0 14px 22px -12px #000, 0 0 0 5px #242934; }
+[data-theme=dark] .thm .seg { background: #11141A; }
+[data-theme=dark] :is(.hero, .nextc, .phero) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), 0 20px 36px -28px #000; }
+[data-theme=dark] :is(.nextc .callgo, .phero .btn.primary) { background: #E6E8EE; color: #14245A; }
+[data-theme=dark] :is(.cnt, .badge) { background: #CF3440; color: #fff; }
+[data-theme=dark] .opt.ok .ix { background: #17734A; }
+[data-theme=dark] :is(.btn.green, .callr.green) { background: #17734A; }
+[data-theme=dark] :is(.btn.danger-fill, .cell i.minus) { background: #C9303C; }

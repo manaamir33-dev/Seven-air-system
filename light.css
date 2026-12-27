@@ -507,3 +507,9 @@ html { overflow-x: clip; }
 .mk .chg { font-size: 13.5px; color: #1F4FC0; } .choice button { flex-basis: 40%; }
 .quick button { min-height: 92px; padding: 14px; gap: 8px; font-weight: 400; }
 .in:not(.amt-in) { font-family: Plex, system-ui, sans-serif; font-weight: 400; }
+/* light or dark */
+.thm { background: #fff; border-radius: 22px; box-shadow: var(--lift); padding: 16px 16px 14px; margin-bottom: 22px; }
+.thm > b { display: block; font-size: 15.5px; font-weight: 500; margin: 0 4px 12px; }
+.thm .seg { margin: 0; } .thm .seg button { display: flex; align-items: center; justify-content: center; gap: 7px; flex: 1 1 0; padding: 0 4px; white-space: nowrap; }
+.thm small { display: block; font-size: 13px; color: var(--text2); margin: 10px 4px 0; }
+.turning, .turning * { transition: background-color .3s, color .3s, border-color .3s !important; }

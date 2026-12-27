@@ -105,6 +105,13 @@ h2{font-weight:500;font-size:18px;margin:36px 0 6px}
 .save{display:block;margin:4px 0 0}
 @media(max-width:350px){:root{--g:16px}.go{padding:0 20px}.steps{gap:18px}.qty input{width:38px}}
 </style>
+<style id="night">/* the same page at night */
+[data-theme=dark]{--navy:#E6E8EE;--soft:#AEB4C2;--line:rgba(255,255,255,.12);--wash:#1B1F27;--err:#FF9DA5;color-scheme:dark}
+[data-theme=dark] body,[data-theme=dark] .top,[data-theme=dark] .bar{background:#11141A}[data-theme=dark] .bar{background:#1B1F27}
+[data-theme=dark] .top{background:#171E38}
+[data-theme=dark] .go,[data-theme=dark] .tabs button[aria-selected=true],[data-theme=dark] .on .qty .plus{background:#3059C9;border-color:#3059C9;color:#fff}
+[data-theme=dark] .field input::placeholder{color:#7F8698}</style>
+<script>(function(){var d=document.documentElement,K='sa-theme';function get(){try{return localStorage.getItem(K)||'light'}catch(e){return 'light'}}function run(){var p=get(),h=new Date().getHours(),on=p==='dark'||(p==='night'&&(h>=18||h<6)),v=on?'dark':'light';if(d.dataset.theme===v)return;d.dataset.theme=v;var m=document.querySelector('meta[name=theme-color]');if(m)void 0}window.SAT={get:get,set:function(p){try{localStorage.setItem(K,p)}catch(e){}d.classList.add('turning');run();setTimeout(function(){d.classList.remove('turning')},350)}};run();setInterval(run,60000);document.addEventListener('visibilitychange',run);addEventListener('storage',run)})();</script>
 </head>
 <body>
 <header class="top"><div class="wrap">
