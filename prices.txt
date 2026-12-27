@@ -27,7 +27,7 @@ Blauberg Turbo 8 = 14200
 China Turbo 6 = 7000
 China Turbo 8 = 10000
 
-Valco = 3500
+Valco = 4000
 
 # تأسيسة هود
 Hood = 3100
