@@ -506,3 +506,4 @@ html { overflow-x: clip; }
 .field .fl { font-size: 14px; color: var(--text); font-weight: 400; }
 .mk .chg { font-size: 13.5px; color: #1F4FC0; } .choice button { flex-basis: 40%; }
 .quick button { min-height: 92px; padding: 14px; gap: 8px; font-weight: 400; }
+.in:not(.amt-in) { font-family: Plex, system-ui, sans-serif; font-weight: 400; }
