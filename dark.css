@@ -330,6 +330,7 @@ html[data-theme=dark], [data-theme=dark] body { background: #11141A; }
 :where([data-theme=dark]) .inv-sum .sub { color: var(--text2) }
 :where([data-theme=dark]) .pl-r small { color: var(--text2) }
 :where([data-theme=dark]) .pl-r.off b { color: #FF9DA5 }
+:where([data-theme=dark]) .wa-2 .btn.wa { background: #12734A; color: #fff; border-color: transparent; box-shadow: none }
 /* the few places where turning the colour is not enough */
 [data-theme=dark] :is(.hubnav a.on, .dock a.on) { color: var(--ice); }
 [data-theme=dark] .hubnav a.on { box-shadow: inset 0 -2.5px 0 var(--ice); }

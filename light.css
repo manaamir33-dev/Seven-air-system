@@ -531,3 +531,5 @@ html { overflow-x: clip; }
 .pl-r small { display: block; font-size: 13px; color: var(--text2); margin-top: 1px; }
 .pl-r.off b { color: #A12835; }
 .inv-sw { margin-top: 14px; } .inv-swl { font-size: 14px; margin: 0 4px 8px; } .inv-sw .choice, .field .choice { margin-bottom: 0; }
+.wa-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; } .wa-2 .btn { width: 100%; padding-inline: 8px; white-space: nowrap; }
+.wa-2 .btn.wa { background: #12734A; color: #fff; border-color: transparent; box-shadow: none; }
