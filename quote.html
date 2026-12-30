@@ -199,7 +199,10 @@ const CATALOG = [
 const CODES = {"bvn": ["BVN 4", "BVN 5", "BVN 6", "BVN 8", "BVN 10", "BVN 12", "BVN 14", "BVN Plastic 5", "BVN Plastic 6", "BVN Plastic 8"], "bla": ["Blauberg 5", "Blauberg 6", "Blauberg 8", "Blauberg 10", "Blauberg 12", "Blauberg Turbo 5", "Blauberg Turbo 6", "Blauberg Turbo 8"], "tur": ["China Turbo 6", "China Turbo 8"], "val": ["Valco"], "add": ["Hood", "Duct 5", "Duct 6", "Shutter", "Grille", "Core", "Reducer", "Elbow"]};
 let BACK = 500;
 /* عروض رأس السنة: القاعدة في مكان واحد، والأرقام من prices.txt.
-   أول بلاور 10 + إضافة المطبخ (مخرج تاني أو تأسيسة هود)، وبعدها كل جهاز بسعره في العرض. بلاور الـ6 في العرض معاه متر صاج واحد */
+   أول بلاور 10 + إضافة المطبخ (مخرج تاني أو تأسيسة هود)، وبعدها كل جهاز بسعره في العرض */
+/* الصاج اللي مع الجهاز: 4 و5 و6 بوصة متر واحد، والأكبر 2 متر */
+const ONE=' (متر صاج واحد)';
+function DUCT(sz){const u=[...new Set(sz)].sort((a,b)=>a-b),j=x=>'الـ '+x.join(' والـ '),a=u.filter(x=>x<=6),b=u.filter(x=>x>6);return !a.length?'2 متر مع كل بلاور':!b.length?'متر واحد مع كل بلاور':'2 متر مع بلاور '+j(b)+'، ومتر واحد مع بلاور '+j(a)}
 const NYP={ten:10500,ten2:9000,six:6000,val:2000,val2:3200,none:500,end:20270131};
 const NYC={'offer 10':'ten','offer second 10':'ten2','offer add 6':'six','offer first valco':'val','offer next valco':'val2','offer without kitchen extra':'none','offers end':'end'};
 function NYon(){const d=new Date(),y=d.getFullYear()*1e4+(d.getMonth()+1)*100+d.getDate();return NYP.ten>0&&!(NYP.end&&y>NYP.end)}
@@ -215,9 +218,10 @@ function NYO(a){
 function NYT(o){const p=[o.tens>1?'2 بلاور 10 بوصة':'بلاور 10 بوصة'];
   if(o.kit)p.push(o.kit==='hood'?'تأسيسة هود':'مخرج تاني للمطبخ');
   if(o.six)p.push(o.six>1?o.six+' بلاور 6 بوصة':'بلاور 6 بوصة');if(o.val)p.push(o.val>1?o.val+' شفاط Valco':'شفاط Valco');return p.join(' + ')}
-const OFFER = 'عرض رأس السنة', ONE = ' (متر صاج واحد)';
-const SCOPE = o => [
-  ...(o && o.six ? [['2 متر صاج مجلفن درجة أولى','5 بوصة، سمك 0.6 مم. بلاور الـ 6 بوصة في العرض معاه متر واحد']] : [['2 متر صاج مجلفن درجة أولى','5 بوصة، سمك 0.6 مم']]), ['مسلوب للتحويل'], ['فتحة كور','مجانية مع كل بلاور، وأي فتحة إضافية بسعرها'],
+const OFFER = 'عرض رأس السنة';
+const small = n => /مقاس [456] بوصة/.test(n), sizes = () => lines().filter(l => l.blower).map(l => +(l.name.match(/مقاس (\d+)/) || [])[1]).filter(Boolean);
+const SCOPE = () => [
+  ['صاج مجلفن درجة أولى، سمك 0.6 مم', DUCT(sizes()) + '، مقاس 5 بوصة'], ['مسلوب للتحويل'], ['فتحة كور','مجانية مع كل بلاور، وأي فتحة إضافية بسعرها'],
   ['شاتر خارجي ألومنيوم إلكتروستاتيك','مزوّد بشبكة مانعة للحشرات والأتربة'],
   ['جريلة داخلية فاينال لوك','توريد فقط، ولا يشمل العرض تركيبها في زيارة أخرى'],
   ['كاڤر لحماية البلاور'], ['الفليكسبل فوق المخارج'], ['إكسسوارات التركيب'], ['مصنعية التركيب'] ];
@@ -261,16 +265,16 @@ const unitOf = k => S.price[k] != null ? S.price[k] : ALL[k].base;
 const K = { ten:'bvn4', six:'bvn2', val:'val0', hood:'add0', d5:'add1', d6:'add2', grille:'add4' };
 function offerNow() {
   const q = k => Math.floor(S.qty[k] || 0), rep = (k, v) => Array(q(k)).fill(v != null ? v : unitOf(k));
-  return NYO({ ten:rep(K.ten), six:rep(K.six, S.price[K.six] != null ? null : ALL[K.six].base - ALL[K.d5].base), val:rep(K.val), hood:rep(K.hood), grille:rep(K.grille), metre:S.qty[K.d6] >= 1 ? [unitOf(K.d6)] : S.qty[K.d5] >= 1 ? [unitOf(K.d5)] : [] });
+  return NYO({ ten:rep(K.ten), six:rep(K.six), val:rep(K.val), hood:rep(K.hood), grille:rep(K.grille), metre:S.qty[K.d6] >= 1 ? [unitOf(K.d6)] : S.qty[K.d5] >= 1 ? [unitOf(K.d5)] : [] });
 }
 function lines() {
   const out = [], o = offerNow();
   for (const k in ALL) if (S.qty[k] > 0) {
     const l = { ...ALL[k], qty:S.qty[k], price:unitOf(k) };
-    if (o && k === K.six) { l.name += ONE; if (S.price[k] == null) l.price = ALL[k].base - ALL[K.d5].base; }
+    if (l.blower && small(l.name)) l.name += ONE;
     if (o && o.kit === 'hood' && k === K.hood) l.detail = 'فتحة كور، وشاتر خارجي، ومتر صاج';
     if (o && k === K.ten) l.detail = 'معاه 2 متر صاج، ومسلوب، وشاتر، وجريلة، وفتحة كور مجانًا، وإكسسوارات التركيب والمصنعية';
-    if (o && k === K.six) l.detail = 'معاه مسلوب، وشاتر، وجريلة، وفتحة كور مجانًا، وإكسسوارات التركيب والمصنعية';
+    if (o && k === K.six) l.detail = 'معاه متر صاج واحد، ومسلوب، وشاتر، وجريلة، وفتحة كور مجانًا، وإكسسوارات التركيب والمصنعية';
     if (o && o.kit === 'grille' && k === K.grille) l.detail = 'للمخرج التاني في المطبخ';
     o && k === K.ten ? out.unshift(l) : out.push(l);
   }
@@ -347,7 +351,7 @@ function tabs() {  /* بيتحدّث في مكانه، عشان الدوسة م�
   }
 }
 const READY = [[1, 1, 0, 'مطبخ وحمام'], [1, 1, 1, 'مطبخ وحمامين'], [1, 2, 0, 'مطبخ وحمامين'], [1, 2, 1, 'مطبخ و3 حمامات'], [1, 0, 0, 'مطبخ بس'], [2, 0, 0, 'مطبخين، أو مطبخ كبير'], [1, 3, 0, 'مطبخ و3 حمامات']];
-const readyOf = (z, kit) => NYO({ ten:Array(z[0]).fill(ALL[K.ten].base), six:Array(z[1]).fill(ALL[K.six].base - ALL[K.d5].base), val:Array(z[2]).fill(ALL[K.val].base), hood:kit === 'hood' ? [ALL[K.hood].base] : [], grille:kit === 'grille' ? [ALL[K.grille].base] : [], metre:kit === 'grille' ? [ALL[K.d6].base] : [] });
+const readyOf = (z, kit) => NYO({ ten:Array(z[0]).fill(ALL[K.ten].base), six:Array(z[1]).fill(ALL[K.six].base), val:Array(z[2]).fill(ALL[K.val].base), hood:kit === 'hood' ? [ALL[K.hood].base] : [], grille:kit === 'grille' ? [ALL[K.grille].base] : [], metre:kit === 'grille' ? [ALL[K.d6].base] : [] });
 const readyOn = z => (S.qty[K.ten] || 0) === z[0] && (S.qty[K.six] || 0) === z[1] && (S.qty[K.val] || 0) === z[2] && !!offerNow();
 function setReady(z) {
   const on = readyOn(z), put = (k, n) => { if (n > 0) S.qty[k] = n; else delete S.qty[k]; delete S.price[k]; };
@@ -376,7 +380,7 @@ function catalog() {
   }
   const g = CATALOG.find(x => x.id === S.tab) || CATALOG[0];
   $('cat').innerHTML = `<ul class="rows">${g.items.map((it, i) => { const k = g.id + i, q = S.qty[k] || 0;
-    return `<li data-k="${k}" class="${q ? 'on' : ''}"><div><strong>${esc(it[0].replace(/^بلاور (BVN |Blauberg (?=Turbo))?/, ''))}</strong><small>${fmt(S.price[k] != null ? S.price[k] : it[1])} جنيه${it[2] ? '، ' + esc(it[2]) : ''}</small></div>
+    return `<li data-k="${k}" class="${q ? 'on' : ''}"><div><strong>${esc(it[0].replace(/^بلاور (BVN |Blauberg (?=Turbo))?/, ''))}</strong><small>${fmt(S.price[k] != null ? S.price[k] : it[1])} جنيه${it[2] ? '، ' + esc(it[2]) : ''}${g.blower && small(it[0]) ? '، بمتر صاج واحد' : ''}</small></div>
     <div class="qty"><button type="button" class="plus" aria-label="زوّد ${esc(it[0])}">${PLUS}</button><input inputmode="decimal" autocomplete="off" aria-label="كمية ${esc(it[0])}" value="${q ? fmt(q) : ''}"><button type="button" class="minus" aria-label="قلّل ${esc(it[0])}">${MINUS}</button></div></li>`; }).join('')}</ul>`;
 }
 function review() {
@@ -574,7 +578,7 @@ function extras(c) {
     items.forEach((it, i) => { y += 2.9; if (price) o.t(fmt(it[1]), left + 11.6, y, L1, 11.5, { w:500, dir:'ltr' }); o.t(it[0], right, y, L1, 11.5); y += L1; const d = price ? it[2] : it[1]; if (d) { o.t(d, right, y, L2, 10, { col:SOFT }); y += L2; } y += 2.9; if (i < items.length - 1) { o.rule(left, y, right - left, .2, LINE); y += .2; } });
     return y;
   };
-  const a = list('يشمل كل بلاور', R, x1, SCOPE(offerNow())), b = list('أسعار الإضافات', x2, M, CATALOG.find(g => g.id === 'add').items, true);
+  const a = list('يشمل كل بلاور', R, x1, SCOPE()), b = list('أسعار الإضافات', x2, M, CATALOG.find(g => g.id === 'add').items, true);
   o.t('الأسعار بالجنيه المصري.', x2, b + 1, 5.64, 10, { col:SOFT });
   o.t(WARRANTY, R, Math.max(a, b + 6) + 10, 9.6, 17, { w:300 });
   o.foot(NOTES(), 6.88, 276.1 - 13); return links;
