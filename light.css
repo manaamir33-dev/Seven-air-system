@@ -513,3 +513,21 @@ html { overflow-x: clip; }
 .thm .seg { margin: 0; } .thm .seg button { display: flex; align-items: center; justify-content: center; gap: 7px; flex: 1 1 0; padding: 0 4px; white-space: nowrap; }
 .thm small { display: block; font-size: 13px; color: var(--text2); margin: 10px 4px 0; }
 .turning, .turning * { transition: background-color .3s, color .3s, border-color .3s !important; }
+/* invoice: items with prices, the discount, and how it goes out */
+.inv-it { display: grid; grid-template-columns: minmax(0, 1fr) 44px; gap: 8px; align-items: center; padding: 12px 0; border-top: 1px solid var(--hair); }
+.inv-it:first-of-type { border-top: 0; padding-top: 2px; }
+.inv-it > .round { width: 44px; height: 44px; }
+.inv-n { grid-column: 1 / -1; display: grid; grid-template-columns: 84px minmax(0, 1fr) minmax(74px, auto); gap: 8px; align-items: end; }
+.inv-n label span { display: block; font-size: 12.5px; color: var(--text2); margin: 0 4px 4px; }
+.inv-n .in { text-align: center; font-variant-numeric: tabular-nums; }
+.inv-n > b { text-align: end; font-size: 16px; font-weight: 600; padding-bottom: 13px; font-variant-numeric: tabular-nums; }
+.inv-it.bare .inv-n label:nth-child(2) .in { border-color: #B26A00; }
+.inv-sum, .pl { background: #F4F6FA; border-radius: 18px; padding: 6px 16px; margin: 0 0 16px; }
+.inv-sum > div, .pl-r { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 10px 0; border-top: 1px solid var(--hair); font-size: 15px; }
+.inv-sum > div:first-child, .pl-r:first-child { border-top: 0; }
+.inv-sum .sub { color: var(--text2); font-size: 13.5px; }
+.inv-sum b, .pl-r b { font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.inv-sum .tot, .pl-r.tot { font-weight: 600; } .inv-sum .tot b, .pl-r.tot b { font-size: 18px; font-weight: 600; }
+.pl-r small { display: block; font-size: 13px; color: var(--text2); margin-top: 1px; }
+.pl-r.off b { color: #A12835; }
+.inv-sw { margin-top: 14px; } .inv-swl { font-size: 14px; margin: 0 4px 8px; } .inv-sw .choice, .field .choice { margin-bottom: 0; }
