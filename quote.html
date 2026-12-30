@@ -105,6 +105,8 @@ h2{font-weight:500;font-size:18px;margin:36px 0 6px}
 .save{display:block;margin:4px 0 0}
 @media(max-width:350px){:root{--g:16px}.go{padding:0 20px}.steps{gap:18px}.qty input{width:38px}}
 </style>
+<style id="offer">.ofl{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:10px}.ofl li{border:1px solid var(--line);border-radius:16px;padding:0 16px}.ofl li.on{background:var(--wash);border-color:var(--navy);box-shadow:inset 0 0 0 1px var(--navy);padding-bottom:16px}.ofb{display:flex;width:100%;justify-content:space-between;align-items:center;gap:14px;text-align:start;background:none;border:0;color:inherit;padding:14px 0;min-height:70px}.ofl .ofk{margin-top:2px}.ofb strong{display:block;font-weight:500;font-size:17px;line-height:1.45}.ofb small{display:block;color:var(--soft);font-size:14px;font-weight:400}.ofq{text-align:left;white-space:nowrap;flex:none}.ofq b{font-weight:500;font-size:22px;line-height:1.3}.ofl+.ofn{margin-top:14px}[data-theme=dark] .ofl li.on{border-color:#5B7FE8;box-shadow:inset 0 0 0 1px #5B7FE8}.ofc:empty{display:none}.ofc{border:1px solid var(--line);background:var(--wash);border-radius:16px;padding:16px;margin:14px 0 22px}.oft{font-weight:500;font-size:14px;color:var(--soft)}.ofp{font-size:16px;margin-top:2px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.ofp strong{font-weight:500;font-size:27px;line-height:1.3}.ofp s{color:var(--soft)}.ofp em{font-style:normal;font-weight:500;margin-inline-start:auto}.ofn{color:var(--soft);font-size:15px;line-height:1.6}.ofk{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}.ofk button{min-height:62px;padding:8px 6px;border-radius:12px;border:1px solid var(--line);background:transparent;color:inherit;font-weight:500;font-size:15px;line-height:1.35}.ofk small{display:block;font-weight:400;font-size:12px;color:var(--soft);line-height:1.4;margin-top:2px}.ofk button[aria-pressed=true]{background:var(--navy);border-color:var(--navy);color:#fff}.ofk button[aria-pressed=true] small{color:rgba(255,255,255,.82)}[data-theme=dark] .ofk button[aria-pressed=true]{background:#3059C9;border-color:#3059C9}
+</style>
 <style id="night">/* the same page at night */
 [data-theme=dark]{--navy:#E6E8EE;--soft:#AEB4C2;--line:rgba(255,255,255,.12);--wash:#1B1F27;--err:#FF9DA5;color-scheme:dark}
 [data-theme=dark] body,[data-theme=dark] .top,[data-theme=dark] .bar{background:#11141A}[data-theme=dark] .bar{background:#1B1F27}
@@ -131,12 +133,14 @@ h2{font-weight:500;font-size:18px;margin:36px 0 6px}
   <section id="s2" hidden>
     <h1>اختار البنود</h1>
     <p class="msg" id="m2" role="alert"></p>
+    <div class="ofc" id="of2"></div>
     <div class="tabs" id="tabs" role="tablist" aria-label="أنواع المنتجات"></div>
     <div id="cat"></div>
   </section>
 
   <section id="s3" hidden>
     <h1>راجع وابعت</h1>
+    <div class="ofc" id="of3"></div>
     <ul class="rows review" id="review"></ul>
     <div class="two" style="margin-top:30px">
       <label class="field"><span>الخصم</span><input id="discount" dir="ltr" inputmode="decimal" autocomplete="off" placeholder="0"></label>
@@ -194,21 +198,33 @@ const CATALOG = [
 /* أسماء الأسعار في ملف prices.txt، بنفس ترتيب القايمة */
 const CODES = {"bvn": ["BVN 4", "BVN 5", "BVN 6", "BVN 8", "BVN 10", "BVN 12", "BVN 14", "BVN Plastic 5", "BVN Plastic 6", "BVN Plastic 8"], "bla": ["Blauberg 5", "Blauberg 6", "Blauberg 8", "Blauberg 10", "Blauberg 12", "Blauberg Turbo 5", "Blauberg Turbo 6", "Blauberg Turbo 8"], "tur": ["China Turbo 6", "China Turbo 8"], "val": ["Valco"], "add": ["Hood", "Duct 5", "Duct 6", "Shutter", "Grille", "Core", "Reducer", "Elbow"]};
 let BACK = 500;
-/* عروض رأس السنة: لما أجهزة الباكدج تتجمع، العرض بيتحسب لوحده. الأسعار وآخر يوم من prices.txt */
-const OFFER = 'عرض رأس السنة';
-const OFFERS = [
-  { code:'Offer 10+6+6+Valco', need:{ bvn4:1, bvn2:2, val0:1 }, price:24150 },
-  { code:'Offer 10+6+Valco', need:{ bvn4:1, bvn2:1, val0:1 }, price:19999 },
-  { code:'Offer 8+Valco', need:{ bvn3:1, val0:1 }, price:12999 } ];
-let OFFERS_END = 20270131;
-const SCOPE = [
-  ['2 متر صاج مجلفن درجة أولى','5 بوصة، سمك 0.6 مم'], ['مسلوب للتحويل'], ['فتحة كور','مجانية'],
+/* عروض رأس السنة: القاعدة في مكان واحد، والأرقام من prices.txt.
+   أول بلاور 10 + إضافة المطبخ (مخرج تاني أو تأسيسة هود)، وبعدها كل جهاز بسعره في العرض. بلاور الـ6 في العرض معاه متر صاج واحد */
+const NYP={ten:10500,ten2:9000,six:6000,val:2000,val2:3200,none:500,end:20270131};
+const NYC={'offer 10':'ten','offer second 10':'ten2','offer add 6':'six','offer first valco':'val','offer next valco':'val2','offer without kitchen extra':'none','offers end':'end'};
+function NYon(){const d=new Date(),y=d.getFullYear()*1e4+(d.getMonth()+1)*100+d.getDate();return NYP.ten>0&&!(NYP.end&&y>NYP.end)}
+/* a: أسعار الليستة لكل جهاز في المقايسة. بيرجع سعر الباكدج وكان بكام، أو null لو مفيش عرض */
+function NYO(a){
+  if(!NYon()||!a.ten.length)return null;
+  const t=a.ten.slice(0,2),kit=a.hood.length?'hood':a.grille.length?'grille':'',sum=x=>x.reduce((m,v)=>m+v,0);
+  if(!kit&&t.length+a.six.length+a.val.length<2)return null;
+  const was=sum(t)+sum(a.six)+sum(a.val)+(kit==='hood'?a.hood[0]:kit?a.grille[0]+(a.metre[0]||0):0);
+  const now=NYP.ten+(t.length>1?NYP.ten2:0)+NYP.six*a.six.length+(a.val.length?NYP.val+NYP.val2*(a.val.length-1):0)-(kit?0:NYP.none);
+  const off=Math.round((was-now)*100)/100;
+  return off>0?{was,now,off,kit,pct:Math.round(off/was*100),tens:t.length,six:a.six.length,val:a.val.length}:null}
+function NYT(o){const p=[o.tens>1?'2 بلاور 10 بوصة':'بلاور 10 بوصة'];
+  if(o.kit)p.push(o.kit==='hood'?'تأسيسة هود':'مخرج تاني للمطبخ');
+  if(o.six)p.push(o.six>1?o.six+' بلاور 6 بوصة':'بلاور 6 بوصة');if(o.val)p.push(o.val>1?o.val+' شفاط Valco':'شفاط Valco');return p.join(' + ')}
+const OFFER = 'عرض رأس السنة', ONE = ' (متر صاج واحد)';
+const SCOPE = o => [
+  ...(o && o.six ? [['2 متر صاج مجلفن درجة أولى','5 بوصة، سمك 0.6 مم. بلاور الـ 6 بوصة في العرض معاه متر واحد']] : [['2 متر صاج مجلفن درجة أولى','5 بوصة، سمك 0.6 مم']]), ['مسلوب للتحويل'], ['فتحة كور','مجانية مع كل بلاور، وأي فتحة إضافية بسعرها'],
   ['شاتر خارجي ألومنيوم إلكتروستاتيك','مزوّد بشبكة مانعة للحشرات والأتربة'],
   ['جريلة داخلية فاينال لوك','توريد فقط، ولا يشمل العرض تركيبها في زيارة أخرى'],
-  ['كاڤر لحماية البلاور'], ['الفليكسبل فوق المخارج'], ['الإكسسوارات اللازمة للتركيب'], ['مصنعية التركيب'] ];
+  ['كاڤر لحماية البلاور'], ['الفليكسبل فوق المخارج'], ['إكسسوارات التركيب'], ['مصنعية التركيب'] ];
 const VALID_DAYS = 14;
-const TERMS = [
-  'العرض سارٍ لمدة ' + VALID_DAYS + ' يومًا من تاريخه.',
+const VALID = () => { const o = offerNow(), d = new Date(Date.now() + VALID_DAYS * 864e5), e = NYP.end, y = d.getFullYear() * 1e4 + (d.getMonth() + 1) * 100 + d.getDate(); return o && e && y > e ? 'لحد ' + e % 100 + ' ' + MONTHS[Math.floor(e / 100) % 100 - 1] + ' ' + Math.floor(e / 1e4) : 'لمدة ' + VALID_DAYS + ' يومًا'; };
+const TERMS = () => [
+  'العرض سارٍ ' + VALID() + (/^لمدة/.test(VALID()) ? ' من تاريخه.' : '.'),
   'يبدأ التنفيذ بعد اعتماد العرض وسداد الدفعة المتفق عليها.',
   'لا يمكن تقسيط المبلغ أو طلب خصم إضافي بعد الموافقة على العرض.',
   'في حالة الاحتياج لفاتورة ضريبية، يتم إضافة 14% على الإجمالي.' ];
@@ -230,7 +246,7 @@ const r2 = v => Math.round(v * 100) / 100;
 
 /* ---------- البيانات ---------- */
 const KEY = 'sevenair-quote-v2', KEY1 = 'sevenair-quote-v1';
-const blank = () => ({ step:1, tab:'bvn', client:'', phone:'', qty:{}, price:{}, custom:[], discount:'', transport:'', draft:{ name:'', detail:'', price:'', qty:'1' } });
+const blank = () => ({ step:1, tab:'off', client:'', phone:'', qty:{}, price:{}, custom:[], discount:'', transport:'', draft:{ name:'', detail:'', price:'', qty:'1' } });
 let editing = null, S = blank();
 /* عرض محفوظ من قبل إضافة مقاس 4: كل بنود BVN بتتزحزح خطوة، عشان الـ5 متبقاش 4 */
 const shift = o => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k.replace(/^bvn(\d+)$/, (_, n) => 'bvn' + (+n + 1)), v]));
@@ -241,27 +257,29 @@ try {
 } catch (e) {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
 const ALL = {}; CATALOG.forEach(g => g.items.forEach((it, i) => ALL[g.id + i] = { key:g.id + i, name:it[0], base:it[1], detail:it[2] || '', blower:!!g.blower }));
+const unitOf = k => S.price[k] != null ? S.price[k] : ALL[k].base;
+const K = { ten:'bvn4', six:'bvn2', val:'val0', hood:'add0', d5:'add1', d6:'add2', grille:'add4' };
+function offerNow() {
+  const q = k => Math.floor(S.qty[k] || 0), rep = (k, v) => Array(q(k)).fill(v != null ? v : unitOf(k));
+  return NYO({ ten:rep(K.ten), six:rep(K.six, S.price[K.six] != null ? null : ALL[K.six].base - ALL[K.d5].base), val:rep(K.val), hood:rep(K.hood), grille:rep(K.grille), metre:S.qty[K.d6] >= 1 ? [unitOf(K.d6)] : S.qty[K.d5] >= 1 ? [unitOf(K.d5)] : [] });
+}
 function lines() {
-  const out = [];
-  for (const k in ALL) if (S.qty[k] > 0) out.push({ ...ALL[k], qty:S.qty[k], price:S.price[k] != null ? S.price[k] : ALL[k].base });
+  const out = [], o = offerNow();
+  for (const k in ALL) if (S.qty[k] > 0) {
+    const l = { ...ALL[k], qty:S.qty[k], price:unitOf(k) };
+    if (o && k === K.six) { l.name += ONE; if (S.price[k] == null) l.price = ALL[k].base - ALL[K.d5].base; }
+    if (o && o.kit === 'hood' && k === K.hood) l.detail = 'فتحة كور، وشاتر خارجي، ومتر صاج';
+    if (o && k === K.ten) l.detail = 'معاه 2 متر صاج، ومسلوب، وشاتر، وجريلة، وفتحة كور مجانًا، وإكسسوارات التركيب والمصنعية';
+    if (o && k === K.six) l.detail = 'معاه مسلوب، وشاتر، وجريلة، وفتحة كور مجانًا، وإكسسوارات التركيب والمصنعية';
+    if (o && o.kit === 'grille' && k === K.grille) l.detail = 'للمخرج التاني في المطبخ';
+    o && k === K.ten ? out.unshift(l) : out.push(l);
+  }
   S.custom.forEach((c, i) => out.push({ key:'c' + i, name:c.name, detail:c.detail, qty:c.qty, price:c.price, custom:i }));
   return out;
 }
-/* خصم العرض = مجموع أسعار أجهزة الباكدج ناقص سعر الباكدج. الأكبر الأول، ولو الأجهزة تكفي باكدجين بيتحسبوا الاتنين */
-function offerOff() {
-  const d = new Date(), today = d.getFullYear() * 1e4 + (d.getMonth() + 1) * 100 + d.getDate();
-  if (OFFERS_END && today > OFFERS_END) return 0;
-  const left = { ...S.qty }, unit = k => S.price[k] != null ? S.price[k] : ALL[k].base; let off = 0;
-  for (const o of OFFERS) {
-    const ks = Object.keys(o.need), save = ks.reduce((a, k) => a + o.need[k] * unit(k), 0) - o.price;
-    if (!o.price || save <= 0) continue;
-    while (ks.every(k => (left[k] || 0) >= o.need[k])) { ks.forEach(k => left[k] -= o.need[k]); off += save; }
-  }
-  return r2(off);
-}
 function totals() {
-  const sub = r2(lines().reduce((a, l) => a + r2(l.qty * l.price), 0)), offer = offerOff(), discount = num(S.discount), transport = num(S.transport);
-  return { sub, offer, discount, transport, net:r2(sub - offer - discount + transport) };
+  const sub = r2(lines().reduce((a, l) => a + r2(l.qty * l.price), 0)), of = offerNow(), offer = of ? of.off : 0, discount = num(S.discount), transport = num(S.transport);
+  return { sub, of, offer, discount, transport, net:r2(sub - offer - discount + transport) };
 }
 const netLabel = t => t.discount ? 'الإجمالي بعد الخصم' : t.offer ? 'الإجمالي بعد العرض' : t.transport ? 'الإجمالي شامل الانتقالات' : 'الإجمالي';
 
@@ -278,7 +296,7 @@ function applyPrices(txt) {
   CATALOG.forEach(g => g.items.forEach((it, i) => read(CODES[g.id][i], v => { it[1] = v; ALL[g.id + i].base = v; })));
   read('Back to back', v => BACK = v);
   const opt = (code, set) => { const k = code.toLowerCase(); if (k in got) { set(got[k]); delete got[k]; } };
-  OFFERS.forEach(o => opt(o.code, v => o.price = v)); opt('Offers end', v => OFFERS_END = v);
+  for (const k in NYC) opt(k, v => NYP[NYC[k]] = v); ['Offer 10+6+6+Valco', 'Offer 10+6+Valco', 'Offer 8+Valco'].forEach(k => opt(k, () => {}));
   return bad.concat(Object.keys(got));
 }
 const prices = (async () => {
@@ -296,23 +314,56 @@ const prices = (async () => {
 })();
 
 /* ---------- الشاشات ---------- */
+/* كارت العرض: السيلز يختار إضافة المطبخ من هنا، والسعر بيتحسب لوحده */
+function kitNow() { return S.qty[K.hood] >= 1 ? 'hood' : S.qty[K.grille] >= 1 ? 'grille' : ''; }
+function setKit(to) {
+  const now = kitNow(), add = (k, n) => { const v = r2((S.qty[k] || 0) + n); if (v > 0) S.qty[k] = v; else { delete S.qty[k]; delete S.price[k]; } }; if (now === to) return;
+  if (now === 'hood') add(K.hood, -1); if (now === 'grille') { add(K.grille, -1); if (S.qty[K.d6] >= 1) add(K.d6, -1); }
+  if (to === 'hood') add(K.hood, 1); if (to === 'grille') { add(K.grille, 1); add(K.d6, 1); }
+}
+function offerCard(o) {
+  let h = '';
+  if (NYon() && S.qty[K.ten] >= 1) {
+    const kit = kitNow(), solo = !o && !kit;
+    h = `<b class="oft">${OFFER}</b>` + (o ? `<p class="ofp"><strong>${fmt(o.now)}</strong> بدل <s>${fmt(o.was)}</s><em>خصم ${o.pct}%</em></p><p class="ofn">${NYT(o)}${o.six ? '. بلاور الـ 6 معاه متر صاج واحد.' : '.'}</p>`
+      : `<p class="ofn">${solo ? `بلاور 10 لوحده بسعره العادي. بـ ${fmt(NYP.ten - unitOf(K.ten))} جنيه زيادة ياخد إضافة للمطبخ:` : ''}</p>`)
+      + kitRow(kit);
+  }
+  ['of2', 'of3'].forEach(i => { const v = i === 'of2' && S.tab === 'off' ? '' : h; if ($(i).innerHTML !== v) $(i).innerHTML = v; });
+}
 function bar() {
-  const t = totals();
+  const t = totals(); offerCard(t.of);
   $('barL').textContent = S.step === 3 ? netLabel(t) : t.offer ? OFFER + '، بدل ' + fmt(t.sub) : 'الإجمالي';
   $('barT').textContent = fmt(S.step === 3 ? Math.max(0, t.net) : r2(t.sub - t.offer));
   $('go').textContent = S.step === 3 ? 'إرسال العرض' : 'التالي';
   $('reset').hidden = !(S.client || S.phone || lines().length);
 }
 function tabs() {  /* بيتحدّث في مكانه، عشان الدوسة متضيعش لو الكيبورد مفتوح */
-  const box = $('tabs');
-  if (!box.children.length) box.innerHTML = CATALOG.concat({ id:'own', name:'بند تاني' }).map(g => `<button type="button" role="tab" data-tab="${g.id}">${g.name}<b hidden></b></button>`).join('');
+  const box = $('tabs'), all = (NYon() ? [{ id:'off', name:'عروض' }] : []).concat(CATALOG, { id:'own', name:'بند تاني' });
+  if (box.children.length !== all.length) box.innerHTML = all.map(g => `<button type="button" role="tab" data-tab="${g.id}">${g.name}<b hidden></b></button>`).join('');
   for (const t of box.children) {
-    const g = CATALOG.find(x => x.id === t.dataset.tab), c = g ? g.items.filter((_, i) => S.qty[g.id + i] > 0).length : S.custom.length;
+    const g = CATALOG.find(x => x.id === t.dataset.tab), c = t.dataset.tab === 'off' ? (offerNow() ? 1 : 0) : g ? g.items.filter((_, i) => S.qty[g.id + i] > 0).length : S.custom.length;
     t.setAttribute('aria-selected', t.dataset.tab === S.tab); t.lastChild.hidden = !c; t.lastChild.textContent = c || '';
   }
 }
+const READY = [[1, 1, 0, 'مطبخ وحمام'], [1, 1, 1, 'مطبخ وحمامين'], [1, 2, 0, 'مطبخ وحمامين'], [1, 2, 1, 'مطبخ و3 حمامات'], [1, 0, 0, 'مطبخ بس'], [2, 0, 0, 'مطبخين، أو مطبخ كبير'], [1, 3, 0, 'مطبخ و3 حمامات']];
+const readyOf = (z, kit) => NYO({ ten:Array(z[0]).fill(ALL[K.ten].base), six:Array(z[1]).fill(ALL[K.six].base - ALL[K.d5].base), val:Array(z[2]).fill(ALL[K.val].base), hood:kit === 'hood' ? [ALL[K.hood].base] : [], grille:kit === 'grille' ? [ALL[K.grille].base] : [], metre:kit === 'grille' ? [ALL[K.d6].base] : [] });
+const readyOn = z => (S.qty[K.ten] || 0) === z[0] && (S.qty[K.six] || 0) === z[1] && (S.qty[K.val] || 0) === z[2] && !!offerNow();
+function setReady(z) {
+  const on = readyOn(z), put = (k, n) => { if (n > 0) S.qty[k] = n; else delete S.qty[k]; delete S.price[k]; };
+  put(K.ten, on ? 0 : z[0]); put(K.six, on ? 0 : z[1]); put(K.val, on ? 0 : z[2]);
+  if (on) setKit(''); else if (!kitNow()) setKit('grille');
+}
+const kitRow = kit => `<div class="ofk" role="group" aria-label="إضافة المطبخ">${[['grille', 'مخرج تاني', 'جريلة ومتر صاج'], ['hood', 'تأسيسة هود', 'فتحة وشاتر ومتر صاج'], ['', 'من غير إضافة', offerNow() ? 'ينزل ' + fmt(NYP.none) : 'السعر العادي']].map(z => `<button type="button" data-kit="${z[0]}" aria-pressed="${z[0] === kit}">${z[1]}<small>${z[2]}</small></button>`).join('')}</div>`;
 function catalog() {
+  if (S.tab === 'off' && !NYon()) S.tab = 'bvn';
   tabs();
+  if (S.tab === 'off') {
+    $('cat').innerHTML = `<ul class="ofl">${READY.map((z, i) => { const on = readyOn(z), o = on ? offerNow() : readyOf(z, kitNow() || 'grille'); if (!o) return '';
+      return `<li class="${on ? 'on' : ''}"><button type="button" class="ofb" data-ready="${i}" aria-pressed="${on}"><span><strong>${NYT({ ...o, kit:'' })}</strong><small>${z[3]}</small></span><span class="ofq"><b>${fmt(o.now)}</b><small>بدل <s>${fmt(o.was)}</s></small></span></button>${on ? kitRow(kitNow()) : ''}</li>`; }).join('')}</ul>
+      <p class="ofn">السعر شامل إضافة المطبخ: مخرج تاني أو تأسيسة هود. بلاور الـ 6 معاه متر صاج واحد.</p>`;
+    return;
+  }
   if (S.tab === 'own') {
     const d = S.draft;
     $('cat').innerHTML = (S.custom.length ? `<ul class="rows" style="margin-bottom:28px">${S.custom.map((c, i) => `<li class="on"><div><strong>${esc(c.name)}</strong><small>${fmt(c.qty)} × ${fmt(c.price)}</small></div><div class="acts"><button type="button" data-del="${i}">شيل البند</button></div></li>`).join('')}</ul>` : '') +
@@ -338,7 +389,7 @@ function sums() {
   const t = totals(); let h = '';
   if (t.offer || t.discount || t.transport) {
     h += `<div><span>الإجمالي</span><span>${fmt(t.sub)}</span></div>`;
-    if (t.offer) h += `<div><span>${OFFER}</span><span dir="ltr">−${fmt(t.offer)}</span></div>`;
+    if (t.offer) h += `<div><span>${OFFER}، خصم ${t.of.pct}%</span><span dir="ltr">−${fmt(t.offer)}</span></div>`;
     if (t.discount) h += `<div><span>الخصم</span><span dir="ltr">−${fmt(t.discount)}</span></div>`;
     if (t.transport) h += `<div><span>الانتقالات</span><span>${fmt(t.transport)}</span></div>`;
   }
@@ -373,14 +424,16 @@ $('phone').onkeydown = e => { if (e.key === 'Enter') { e.target.blur(); goTo(2);
 ['discount', 'transport'].forEach(k => { $(k).oninput = e => { S[k] = e.target.value; sums(); }; $(k).onchange = e => { const v = num(e.target.value); S[k] = e.target.value = v ? fmt(v) : ''; keep(); }; });
 $('phone').onchange = e => { S.phone = e.target.value = latin(e.target.value).trim(); keep(); };
 document.querySelectorAll('.steps button').forEach(b => b.onclick = () => goTo(+b.dataset.go));
-$('tabs').onclick = e => { const b = e.target.closest('[data-tab]'); if (!b) return; S.tab = b.dataset.tab; keep(); catalog(); b.scrollIntoView({ block:'nearest', inline:'nearest' }); };
+$('tabs').onclick = e => { const b = e.target.closest('[data-tab]'); if (!b) return; S.tab = b.dataset.tab; keep(); catalog(); bar(); b.scrollIntoView({ block:'nearest', inline:'nearest' }); };
 function setQty(li, q, typing) {
   const k = li.dataset.k; if (q > 0) S.qty[k] = q; else { delete S.qty[k]; delete S.price[k]; }
   li.classList.toggle('on', q > 0 || typing); if (!typing) li.querySelector('input').value = q > 0 ? fmt(q) : '';
   $('m2').textContent = ''; tabs(); bar(); keep();
 }
+['of2', 'of3'].forEach(i => $(i).onclick = e => { const b = e.target.closest('[data-kit]'); if (!b) return; setKit(b.dataset.kit); keep(); if (S.step === 2) { catalog(); bar(); } else { editing = null; review(); } });
 $('cat').onclick = e => {
   const li = e.target.closest('li[data-k]'), b = e.target.closest('button');
+  if (b && (b.dataset.ready || b.dataset.kit != null)) { if (b.dataset.ready) setReady(READY[+b.dataset.ready]); else setKit(b.dataset.kit); $('m2').textContent = ''; keep(); catalog(); bar(); return; }
   if (li && b) { const q = S.qty[li.dataset.k] || 0; return setQty(li, b.classList.contains('plus') ? r2(q + 1) : Math.max(0, r2(q - 1))); }
   if (b && b.dataset.del != null) { S.custom.splice(+b.dataset.del, 1); keep(); catalog(); bar(); }
   if (b && b.id === 'addOwn') {
@@ -473,24 +526,25 @@ function plan(q) {
   const cw = [0, 1, 2].map(i => Math.max(p.w(HEAD[i], 10), ...cells.map(c => p.w(c[i], 11.5, i === 2 ? 500 : 400))));
   const cx = [M + cw[2] + 13 + cw[1] + 13 + cw[0], M + cw[2] + 13 + cw[1], M + cw[2]], nameW = R - (cx[0] + 10);
   const rows = q.items.map((l, i) => { const a = p.wrap(l.name, 11.5, 500, nameW), b = l.detail ? p.wrap(l.detail, 10, 400, nameW) : []; return { a, b, c:cells[i], h:a.length * L1 + b.length * L2 }; });
-  const ex = []; if (q.offer || q.discount || q.transport) { ex.push(['الإجمالي', fmt(q.sub)]); if (q.offer) ex.push([OFFER, '−' + fmt(q.offer)]); if (q.discount) ex.push(['الخصم', '−' + fmt(q.discount)]); if (q.transport) ex.push(['الانتقالات', fmt(q.transport)]); }
+  const ex = []; if (q.offer || q.discount || q.transport) { ex.push(['الإجمالي', fmt(q.sub)]); if (q.offer) ex.push(['خصم ' + OFFER, '−' + fmt(q.offer)]); if (q.discount) ex.push(['الخصم', '−' + fmt(q.discount)]); if (q.transport) ex.push(['الانتقالات', fmt(q.transport)]); }
   const names = p.wrap(q.client, 19, 500, 118), phoneH = q.phone ? 6.8 : 0;
+  const ot = q.of ? p.wrap(NYT(q.of), 11.5, 500, 92) : [], OB = q.of ? Math.max(17, 7.4 + 5.6 + ot.length * L1) : 0, ofH = v => q.of ? OB + v.who : 0;
   const footY = v => v.tight ? 280.6 : 276.1, headH = v => v.tight ? 30 : 42;
-  const tableTop = (v, first) => headH(v) + v.main + (first ? names.length * 9.05 + phoneH + v.who : 0);
+  const tableTop = (v, first) => headH(v) + v.main + (first ? names.length * 9.05 + phoneH + v.who + ofH(v) : 0);
   const sumH = v => v.sum + (ex.length ? ex.length * L1 + (ex.length - 1) * v.gap + v.x * 2 + .35 : 0) + 12.3;
   const rowsH = (v, r) => 5.64 + v.th + .35 + r.reduce((a, x) => a + x.h + v.pad * 2 + .2, 0);
-  const tail = v => v.min + TERMS.length * v.lh + v.end;
+  const TR = TERMS(), tail = v => v.min + TR.length * v.lh + v.end;
   const fits = (v, r, first) => tableTop(v, first) + rowsH(v, r) + sumH(v) + tail(v) <= footY(v);
   const draw = (v, r, first, last) => c => {
     const o = pen(c), links = o.frame('عرض سعر', v.tight); let y = headH(v) + v.main;
-    if (first) { o.t(q.date, M, y + 2.2, 6.8, 12, { col:SOFT, a:'left' }); names.forEach(t => { o.t(t, R, y, 9.05, 19, { w:500 }); y += 9.05; }); if (q.phone) { o.t(q.phone, R, y, 6.8, 12, { col:SOFT, dir:'ltr' }); y += 6.8; } y += v.who; }
+    if (first) { o.t(q.date, M, y + 2.2, 6.8, 12, { col:SOFT, a:'left' }); names.forEach(t => { o.t(t, R, y, 9.05, 19, { w:500 }); y += 9.05; }); if (q.phone) { o.t(q.phone, R, y, 6.8, 12, { col:SOFT, dir:'ltr' }); y += 6.8; } y += v.who; if (q.of) { offerBox(o, q.of, ot, y, OB); y += ofH(v); } }
     o.t('البند', R, y, 5.64, 10, { col:SOFT }); HEAD.forEach((t, i) => o.t(t, cx[i], y, 5.64, 10, { col:SOFT })); y += 5.64 + v.th; o.rule(M, y, R - M, .35, INK); y += .35;
     r.forEach(x => { y += v.pad; x.c.forEach((t, i) => o.t(t, cx[i], y, L1, 11.5, { w:i === 2 ? 500 : 400, dir:'ltr' })); x.a.forEach(t => { o.t(t, R, y, L1, 11.5, { w:500 }); y += L1; }); x.b.forEach(t => { o.t(t, R, y, L2, 10, { col:SOFT }); y += L2; }); y += v.pad; o.rule(M, y, R - M, .2, LINE); y += .2; });
     if (!last) return links;
     y += v.sum; const e = M + 98;
     if (ex.length) { const ew = Math.max(cw[2], ...ex.map(z => o.w(z[1], 11.5))); ex.forEach((z, i) => { o.t(z[0], e, y, L1, 11.5, { col:SOFT }); o.t(z[1], M + ew, y, L1, 11.5, { dir:'ltr' }); y += L1 + (i < ex.length - 1 ? v.gap : 0); }); y += v.x; o.rule(M, y, 98, .35, INK); y += .35 + v.x; }
     const u = o.w('جنيه', 13); o.t('جنيه', M, y + 2.6, 9, 13, { a:'left' }); o.t(fmt(q.net), M + u + 2.5, y, 12.3, 29, { a:'left', dir:'ltr' }); o.t(netLabel(q), e, y + 2.6, 9, 13, { w:500 });
-    o.foot(TERMS, v.lh, footY(v) - v.end); return links;
+    o.foot(TR, v.lh, footY(v) - v.end); return links;
   };
   const pages = [], one = LEVELS.find(v => fits(v, rows, true));
   if (one) pages.push(draw(one, rows, true, true));
@@ -505,6 +559,14 @@ function plan(q) {
   if (q.items.some(l => l.blower)) pages.push(extras);
   return pages;
 }
+function offerBox(o, f, names, y, h) {
+  const c = o.c; c.fillStyle = tint(.06); c.fillRect(M, y, R - M, h); c.fillStyle = INK; c.fillRect(R - 1, y, 1, h);
+  const x = R - 6; let a = y + (h - 5.6 - names.length * L1) / 2; o.t(OFFER, x, a, 5.6, 10, { col:SOFT }); a += 5.6; names.forEach(t => { o.t(t, x, a, L1, 11.5, { w:500 }); a += L1; });
+  const l = M + 6, z = y + (h - 14.4) / 2, u = o.w('جنيه', 10.5), n = fmt(f.now), was = fmt(f.was), pc = 'خصم ' + f.pct + '%', wp = o.w(pc, 10.5, 500), ww = o.w(was, 10.5);
+  o.t('جنيه', l, z + .9, 8.6, 10.5, { a:'left' }); o.t(n, l + u + 2, z, 8.6, 19, { w:500, a:'left', dir:'ltr' });
+  o.t(pc, l, z + 8.8, 5.6, 10.5, { w:500, a:'left' }); o.t(was, l + wp + 5, z + 8.8, 5.6, 10.5, { col:SOFT, a:'left', dir:'ltr' }); o.t('بدل', l + wp + 5 + ww + 1.8, z + 8.8, 5.6, 10.5, { col:SOFT, a:'left' });
+  c.fillStyle = SOFT; c.fillRect(l + wp + 5 - .4, z + 8.8 + 2.9, ww + .8, .25);
+}
 function extras(c) {
   const o = pen(c), links = o.frame('المشتملات والإضافات'), top = 57, x2 = M + 60, x1 = x2 + 18;
   const list = (title, right, left, items, price) => {
@@ -512,7 +574,7 @@ function extras(c) {
     items.forEach((it, i) => { y += 2.9; if (price) o.t(fmt(it[1]), left + 11.6, y, L1, 11.5, { w:500, dir:'ltr' }); o.t(it[0], right, y, L1, 11.5); y += L1; const d = price ? it[2] : it[1]; if (d) { o.t(d, right, y, L2, 10, { col:SOFT }); y += L2; } y += 2.9; if (i < items.length - 1) { o.rule(left, y, right - left, .2, LINE); y += .2; } });
     return y;
   };
-  const a = list('يشمل كل بلاور', R, x1, SCOPE), b = list('أسعار الإضافات', x2, M, CATALOG.find(g => g.id === 'add').items, true);
+  const a = list('يشمل كل بلاور', R, x1, SCOPE(offerNow())), b = list('أسعار الإضافات', x2, M, CATALOG.find(g => g.id === 'add').items, true);
   o.t('الأسعار بالجنيه المصري.', x2, b + 1, 5.64, 10, { col:SOFT });
   o.t(WARRANTY, R, Math.max(a, b + 6) + 10, 9.6, 17, { w:300 });
   o.foot(NOTES(), 6.88, 276.1 - 13); return links;
@@ -591,7 +653,7 @@ const TITLE = /^(أ\/|أ\.|أ |م\/|م\.|م |د\/|د\.|د |أستاذ|استاذ
 function message() {
   const q = quote(), n = (q.client || '').trim(), who = !n ? 'بحضرتك' : TITLE.test(n) ? n : 'أ/ ' + n;
   return ['أهلاً ' + who + '،', 'مرفق عرض سعر سيفن إير الخاص بحضرتك، بإجمالي ' + fmt(Math.max(0, q.net)) + ' جنيه.',
-    'العرض ساري لمدة ' + VALID_DAYS + ' يومًا، وتحت أمر حضرتك في أي استفسار.', 'سيفن إير'].join('\n');
+    'العرض ساري ' + VALID() + '، وتحت أمر حضرتك في أي استفسار.', 'سيفن إير'].join('\n');
 }
 async function send() {
   const t = totals(); if (t.discount > t.sub - t.offer) { $('discount').focus(); return; }
