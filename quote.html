@@ -105,7 +105,7 @@ h2{font-weight:500;font-size:18px;margin:36px 0 6px}
 .save{display:block;margin:4px 0 0}
 @media(max-width:350px){:root{--g:16px}.go{padding:0 20px}.steps{gap:18px}.qty input{width:38px}}
 </style>
-<style id="offer">.ofl{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:10px}.ofl li{border:1px solid var(--line);border-radius:16px;padding:0 16px}.ofl li.on{background:var(--wash);border-color:var(--navy);box-shadow:inset 0 0 0 1px var(--navy);padding-bottom:16px}.ofb{display:flex;width:100%;justify-content:space-between;align-items:center;gap:14px;text-align:start;background:none;border:0;color:inherit;padding:14px 0;min-height:70px}.ofl .ofk{margin-top:2px}.ofb strong{display:block;font-weight:500;font-size:17px;line-height:1.45}.ofb small{display:block;color:var(--soft);font-size:14px;font-weight:400}.ofq{text-align:left;white-space:nowrap;flex:none}.ofq b{font-weight:500;font-size:22px;line-height:1.3}.ofl+.ofn{margin-top:14px}[data-theme=dark] .ofl li.on{border-color:#5B7FE8;box-shadow:inset 0 0 0 1px #5B7FE8}.ofc:empty{display:none}.ofc{border:1px solid var(--line);background:var(--wash);border-radius:16px;padding:16px;margin:14px 0 22px}.oft{font-weight:500;font-size:14px;color:var(--soft)}.ofp{font-size:16px;margin-top:2px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.ofp strong{font-weight:500;font-size:27px;line-height:1.3}.ofp s{color:var(--soft)}.ofp em{font-style:normal;font-weight:500;margin-inline-start:auto}.ofn{color:var(--soft);font-size:15px;line-height:1.6}.ofk{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}.ofk button{min-height:62px;padding:8px 6px;border-radius:12px;border:1px solid var(--line);background:transparent;color:inherit;font-weight:500;font-size:15px;line-height:1.35}.ofk small{display:block;font-weight:400;font-size:12px;color:var(--soft);line-height:1.4;margin-top:2px}.ofk button[aria-pressed=true]{background:var(--navy);border-color:var(--navy);color:#fff}.ofk button[aria-pressed=true] small{color:rgba(255,255,255,.82)}[data-theme=dark] .ofk button[aria-pressed=true]{background:#3059C9;border-color:#3059C9}
+<style id="offer">.ofl{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:10px}.ofl li{border:1px solid var(--line);border-radius:16px;padding:0 16px}.ofl li.on{background:var(--wash);border-color:var(--navy);box-shadow:inset 0 0 0 1px var(--navy);padding-bottom:16px}.ofb{display:flex;width:100%;justify-content:space-between;align-items:center;gap:14px;text-align:start;background:none;border:0;color:inherit;padding:14px 0;min-height:70px}.ofl .ofk{margin-top:2px}.ofb strong{display:block;font-weight:500;font-size:17px;line-height:1.45}.ofb small{display:block;color:var(--soft);font-size:14px;font-weight:400}.ofq{text-align:left;white-space:nowrap;flex:none}.ofq b{font-weight:500;font-size:22px;line-height:1.3}.ofl+.ofn{margin-top:14px}.oft1{margin-top:16px}.ofb{min-height:0;padding:14px 0 4px}.ofs{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-bottom:12px;color:var(--soft);font-size:14px}.ofl li.on .ofs{padding-bottom:6px}.ofk:has(>:last-child:nth-child(2)){grid-template-columns:1fr 1fr}.ofl li:not(.on) .ofs .minus,.ofl li:not(.on) .ofs output{display:none}.ofs output{min-width:34px;text-align:center;font-weight:500;font-size:18px;color:var(--ink,inherit)}.ofs .minus:disabled{opacity:.35}.ofc1{font-size:14px;color:var(--soft);margin:10px 0 6px}[data-theme=dark] .ofl li.on{border-color:#5B7FE8;box-shadow:inset 0 0 0 1px #5B7FE8}.ofc:empty{display:none}.ofc{border:1px solid var(--line);background:var(--wash);border-radius:16px;padding:16px;margin:14px 0 22px}.oft{font-weight:500;font-size:14px;color:var(--soft)}.ofp{font-size:16px;margin-top:2px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.ofp strong{font-weight:500;font-size:27px;line-height:1.3}.ofp s{color:var(--soft)}.ofp em{font-style:normal;font-weight:500;margin-inline-start:auto}.ofn{color:var(--soft);font-size:15px;line-height:1.6}.ofk{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}.ofk button{min-height:62px;padding:8px 6px;border-radius:12px;border:1px solid var(--line);background:transparent;color:inherit;font-weight:500;font-size:15px;line-height:1.35}.ofk small{display:block;font-weight:400;font-size:12px;color:var(--soft);line-height:1.4;margin-top:2px}.ofk button[aria-pressed=true]{background:var(--navy);border-color:var(--navy);color:#fff}.ofk button[aria-pressed=true] small{color:rgba(255,255,255,.82)}[data-theme=dark] .ofk button[aria-pressed=true]{background:#3059C9;border-color:#3059C9}
 </style>
 <style id="night">/* the same page at night */
 [data-theme=dark]{--navy:#E6E8EE;--soft:#AEB4C2;--line:rgba(255,255,255,.12);--wash:#1B1F27;--err:#FF9DA5;color-scheme:dark}
@@ -206,18 +206,30 @@ function DUCT(sz){const u=[...new Set(sz)].sort((a,b)=>a-b),j=x=>'الـ '+x.joi
 const NYP={ten:10500,ten2:9000,six:6000,val:2000,val2:3200,none:500,end:20270131};
 const NYC={'offer 10':'ten','offer second 10':'ten2','offer add 6':'six','offer first valco':'val','offer next valco':'val2','offer without kitchen extra':'none','offers end':'end'};
 function NYon(){const d=new Date(),y=d.getFullYear()*1e4+(d.getMonth()+1)*100+d.getDate();return NYP.ten>0&&!(NYP.end&&y>NYP.end)}
-/* a: أسعار الليستة لكل جهاز في المقايسة. بيرجع سعر الباكدج وكان بكام، أو null لو مفيش عرض */
+/* a: أسعار الليستة لكل جهاز، kits: إضافات المطبخ {k,v}، sets: العرض متكرر كام مرة.
+   كل مرة ليها أول بلاور 10 وإضافة مطبخ وفالكو بـ val. بيرجع سعر الباكدج وكان بكام، أو null لو مفيش عرض */
 function NYO(a){
-  if(!NYon()||!a.ten.length)return null;
-  const t=a.ten.slice(0,2),kit=a.hood.length?'hood':a.grille.length?'grille':'',sum=x=>x.reduce((m,v)=>m+v,0);
-  if(!kit&&t.length+a.six.length+a.val.length<2)return null;
-  const was=sum(t)+sum(a.six)+sum(a.val)+(kit==='hood'?a.hood[0]:kit?a.grille[0]+(a.metre[0]||0):0);
-  const now=NYP.ten+(t.length>1?NYP.ten2:0)+NYP.six*a.six.length+(a.val.length?NYP.val+NYP.val2*(a.val.length-1):0)-(kit?0:NYP.none);
-  const off=Math.round((was-now)*100)/100;
-  return off>0?{was,now,off,kit,pct:Math.round(off/was*100),tens:t.length,six:a.six.length,val:a.val.length}:null}
-function NYT(o){const p=[o.tens>1?'2 بلاور 10 بوصة':'بلاور 10 بوصة'];
-  if(o.kit)p.push(o.kit==='hood'?'تأسيسة هود':'مخرج تاني للمطبخ');
-  if(o.six)p.push(o.six>1?o.six+' بلاور 6 بوصة':'بلاور 6 بوصة');if(o.val)p.push(o.val>1?o.val+' شفاط Valco':'شفاط Valco');return p.join(' + ')}
+  const T=a.ten.length,S=a.six.length,V=a.val.length,K=[...a.kits].sort((x,y)=>y.v-x.v);
+  if(!NYon()||!T)return null;
+  const n=Math.min(T,Math.max(1,a.sets||0,Math.min(T,K.length))),t=a.ten.slice(0,2*n),k=K.slice(0,n),sum=x=>x.reduce((m,v)=>m+v,0);
+  if(!k.length&&t.length+S+V<2)return null;
+  const was=sum(t)+sum(a.six)+sum(a.val)+sum(k.map(x=>x.v));
+  const now=NYP.ten*n+NYP.ten2*(t.length-n)+NYP.six*S+NYP.val*Math.min(V,n)+NYP.val2*Math.max(0,V-n)-NYP.none*(n-k.length);
+  const off=Math.round((was-now)*100)/100,hood=k.filter(x=>x.k==='hood').length;
+  return off>0?{was,now,off,pct:Math.round(off/was*100),sets:n,tens:t.length,six:S,val:V,hood,grille:k.length-hood,kit:k.length?k[0].k:''}:null}
+function NYT(o){const c=(n,t)=>n>1?n+' '+t:t,p=[c(o.tens,'بلاور 10 بوصة')];
+  if(o.hood)p.push(c(o.hood,'تأسيسة هود'));
+  if(o.grille)p.push(o.grille>2?'مخرج تاني لـ '+o.grille+' مطابخ':o.grille>1?'مخرج تاني للمطبخين':'مخرج تاني للمطبخ');
+  if(o.six)p.push(c(o.six,'بلاور 6 بوصة'));if(o.val)p.push(c(o.val,'شفاط Valco'));return p.join(' + ')}
+/* العروض الجاهزة: بلاور 10، بلاور 6، فالكو، والمكان */
+const READY=[[1,1,0,'مطبخ وحمام'],[1,1,1,'مطبخ وحمامين'],[1,2,0,'مطبخ وحمامين'],[1,2,1,'مطبخ و3 حمامات'],[1,0,0,'مطبخ بس'],[2,0,0,'مطبخين، أو مطبخ كبير'],[1,3,0,'مطبخ و3 حمامات']];
+const NYS=(z,kit)=>({tens:z[0],six:z[1],val:z[2],hood:kit==='hood'?1:0,grille:kit==='grille'?1:0});
+function NY1(z,kit,B){const F=(n,v)=>Array(n).fill(v);return NYO({ten:F(z[0],B.ten),six:F(z[1],B.six),val:F(z[2],B.val),kits:kit?[{k:kit,v:kit==='hood'?B.hood:B.grille+B.metre}]:[]})||{now:B.ten,was:B.ten,off:0,pct:0,solo:1}}
+/* سطر لكل عرض، والمتكرر مكتوب مرة واحدة بعدده */
+function NYG(list){const m=new Map();list.forEach(t=>m.set(t,(m.get(t)||0)+1));return[...m].map(([t,n])=>n<2?t:'نفس العرض '+(n===2?'مرتين':n<11?n+' مرات':n+' مرة')+': '+t)}
+function NYX(o){const n=o.sets;if(o.groups)return o.groups;const each=n>1&&['tens','six','val'].every(k=>o[k]%n===0)&&(o.hood===n||o.grille===n||!(o.hood+o.grille));
+  return each?Array(n).fill(NYT({tens:o.tens/n,six:o.six/n,val:o.val/n,hood:o.hood/n,grille:o.grille/n})):[NYT(o)]}
+const NYL1=o=>NYG(NYX(o));
 const OFFER = 'عرض رأس السنة';
 const small = n => /مقاس [456] بوصة/.test(n), sizes = () => lines().filter(l => l.blower).map(l => +(l.name.match(/مقاس (\d+)/) || [])[1]).filter(Boolean);
 const SCOPE = () => [
@@ -250,7 +262,7 @@ const r2 = v => Math.round(v * 100) / 100;
 
 /* ---------- البيانات ---------- */
 const KEY = 'sevenair-quote-v2', KEY1 = 'sevenair-quote-v1';
-const blank = () => ({ step:1, tab:'off', client:'', phone:'', qty:{}, price:{}, custom:[], discount:'', transport:'', draft:{ name:'', detail:'', price:'', qty:'1' } });
+const blank = () => ({ step:1, tab:'off', client:'', phone:'', qty:{}, pk:{}, price:{}, custom:[], discount:'', transport:'', draft:{ name:'', detail:'', price:'', qty:'1' } });
 let editing = null, S = blank();
 /* عرض محفوظ من قبل إضافة مقاس 4: كل بنود BVN بتتزحزح خطوة، عشان الـ5 متبقاش 4 */
 const shift = o => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k.replace(/^bvn(\d+)$/, (_, n) => 'bvn' + (+n + 1)), v]));
@@ -263,19 +275,31 @@ const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch
 const ALL = {}; CATALOG.forEach(g => g.items.forEach((it, i) => ALL[g.id + i] = { key:g.id + i, name:it[0], base:it[1], detail:it[2] || '', blower:!!g.blower }));
 const unitOf = k => S.price[k] != null ? S.price[k] : ALL[k].base;
 const K = { ten:'bvn4', six:'bvn2', val:'val0', hood:'add0', d5:'add1', d6:'add2', grille:'add4' };
+/* S.pk: العروض اللي اتختارت، رقم العرض وقدامه إضافة المطبخ لكل مرة. الكميات في S.qty هي الأصل، ولو اتغيرت بإيد السيلز الاختيار بيتراجع */
+const pkAll = () => Object.entries(S.pk || {}).flatMap(([i, a]) => a.map((kit, c) => ({ i:+i, c, kit, z:READY[i] })));
+function pkNeed() { const n = { ten:0, six:0, val:0, hood:0, grille:0 }; pkAll().forEach(x => { n.ten += x.z[0]; n.six += x.z[1]; n.val += x.z[2]; if (x.kit) n[x.kit]++; }); return n; }
+function pkFix() {
+  const q = k => S.qty[K[k]] || 0, n = pkNeed(), ok = Object.keys(n).every(k => q(k) >= n[k]); if (!ok || !S.pk) S.pk = {};
+  if (pkAll().length > 1) return;
+  const i = READY.findIndex(z => q('ten') === z[0] && q('six') === z[1] && q('val') === z[2]), kit = kitNow();
+  if (i >= 0 && q('hood') + q('grille') <= 1 && (kit || READY[i][0] + READY[i][1] + READY[i][2] > 1)) S.pk = { [i]:[kit] };
+}
 function offerNow() {
-  const q = k => Math.floor(S.qty[k] || 0), rep = (k, v) => Array(q(k)).fill(v != null ? v : unitOf(k));
-  return NYO({ ten:rep(K.ten), six:rep(K.six), val:rep(K.val), hood:rep(K.hood), grille:rep(K.grille), metre:S.qty[K.d6] >= 1 ? [unitOf(K.d6)] : S.qty[K.d5] >= 1 ? [unitOf(K.d5)] : [] });
+  const q = k => Math.floor(S.qty[k] || 0), rep = k => Array(q(k)).fill(unitOf(k)), all = pkAll(), n = pkNeed(), m = [...rep(K.d6), ...rep(K.d5)];
+  const valid = Object.keys(n).every(k => q(K[k]) >= n[k]);
+  const o = NYO({ ten:rep(K.ten), six:rep(K.six), val:rep(K.val), kits:[...rep(K.hood).map(v => ({ k:'hood', v })), ...rep(K.grille).map((v, i) => ({ k:'grille', v:v + (m[i] || 0) }))], sets:valid ? all.length : 0 });
+  if (o && valid && all.length && n.ten === o.tens && n.six === o.six && n.val === o.val && n.hood === o.hood && n.grille === o.grille) o.groups = all.map(x => NYT(NYS(x.z, x.kit)));
+  return o;
 }
 function lines() {
   const out = [], o = offerNow();
   for (const k in ALL) if (S.qty[k] > 0) {
     const l = { ...ALL[k], qty:S.qty[k], price:unitOf(k) };
     if (l.blower && small(l.name)) l.name += ONE;
-    if (o && o.kit === 'hood' && k === K.hood) l.detail = 'فتحة كور، وشاتر خارجي، ومتر صاج';
+    if (o && o.hood && k === K.hood) l.detail = 'فتحة كور، وشاتر خارجي، ومتر صاج';
     if (o && k === K.ten) l.detail = 'معاه 2 متر صاج، ومسلوب، وشاتر، وجريلة، وفتحة كور مجانًا، وإكسسوارات التركيب والمصنعية';
     if (o && k === K.six) l.detail = 'معاه متر صاج واحد، ومسلوب، وشاتر، وجريلة، وفتحة كور مجانًا، وإكسسوارات التركيب والمصنعية';
-    if (o && o.kit === 'grille' && k === K.grille) l.detail = 'للمخرج التاني في المطبخ';
+    if (o && o.grille && k === K.grille) l.detail = 'للمخرج التاني في المطبخ';
     o && k === K.ten ? out.unshift(l) : out.push(l);
   }
   S.custom.forEach((c, i) => out.push({ key:'c' + i, name:c.name, detail:c.detail, qty:c.qty, price:c.price, custom:i }));
@@ -319,24 +343,33 @@ const prices = (async () => {
 
 /* ---------- الشاشات ---------- */
 /* كارت العرض: السيلز يختار إضافة المطبخ من هنا، والسعر بيتحسب لوحده */
+const put = (k, n) => { const v = r2((S.qty[k] || 0) + n); if (v > 0) S.qty[k] = v; else { delete S.qty[k]; delete S.price[k]; } };
+const putKit = (kit, n) => { if (kit === 'hood') put(K.hood, n); if (kit === 'grille') { put(K.grille, n); if (n > 0 || S.qty[K.d6] >= 1) put(K.d6, n); } };
+const putReady = (z, n) => { put(K.ten, z[0] * n); put(K.six, z[1] * n); put(K.val, z[2] * n); };
+function pkAdd(i) { pkFix(); const a = S.pk[i] || [], all = pkAll(), last = a.length ? a[a.length - 1] : all.length ? all[all.length - 1].kit : kitNow() || 'grille', kit = last || (READY[i][0] + READY[i][1] + READY[i][2] < 2 ? 'grille' : ''); putReady(READY[i], 1); putKit(kit, 1); S.pk = { ...S.pk, [i]:[...a, kit] }; }
+function pkDel(i) { pkFix(); const a = S.pk[i]; if (!a) return; putReady(READY[i], -1); putKit(a[a.length - 1], -1); const pk = { ...S.pk, [i]:a.slice(0, -1) }; if (!pk[i].length) delete pk[i]; S.pk = pk; }
+function pkKit(i, c, to) { const a = S.pk[i]; if (!a || a[c] === to) return; putKit(a[c], -1); putKit(to, 1);
+  if (!to && READY[i][0] + READY[i][1] + READY[i][2] < 2) { const pk = { ...S.pk, [i]:a.filter((_, x) => x !== c) }; if (!pk[i].length) delete pk[i]; S.pk = pk; return; }  /* بلاور 10 لوحده من غير إضافة مش عرض */
+  S.pk = { ...S.pk, [i]:a.map((k, x) => x === c ? to : k) }; }
 function kitNow() { return S.qty[K.hood] >= 1 ? 'hood' : S.qty[K.grille] >= 1 ? 'grille' : ''; }
 function setKit(to) {
   const now = kitNow(), add = (k, n) => { const v = r2((S.qty[k] || 0) + n); if (v > 0) S.qty[k] = v; else { delete S.qty[k]; delete S.price[k]; } }; if (now === to) return;
+  if (pkAll().length === 1) { const x = pkAll()[0]; return pkKit(x.i, 0, to); }
   if (now === 'hood') add(K.hood, -1); if (now === 'grille') { add(K.grille, -1); if (S.qty[K.d6] >= 1) add(K.d6, -1); }
   if (to === 'hood') add(K.hood, 1); if (to === 'grille') { add(K.grille, 1); add(K.d6, 1); }
 }
 function offerCard(o) {
   let h = '';
   if (NYon() && S.qty[K.ten] >= 1) {
-    const kit = kitNow(), solo = !o && !kit;
-    h = `<b class="oft">${OFFER}</b>` + (o ? `<p class="ofp"><strong>${fmt(o.now)}</strong> بدل <s>${fmt(o.was)}</s><em>خصم ${o.pct}%</em></p><p class="ofn">${NYT(o)}${o.six ? '. بلاور الـ 6 معاه متر صاج واحد.' : '.'}</p>`
+    const many = pkAll().length > 1, kit = kitNow(), solo = !o && !kit;
+    h = `<b class="oft">${OFFER}</b>` + (o ? `<p class="ofp"><strong>${fmt(o.now)}</strong> بدل <s>${fmt(o.was)}</s><em>خصم ${o.pct}%</em></p><p class="ofn">${NYL1(o).join('<br>')}${o.six ? '. بلاور الـ 6 معاه متر صاج واحد.' : '.'}</p>`
       : `<p class="ofn">${solo ? `بلاور 10 لوحده بسعره العادي. بـ ${fmt(NYP.ten - unitOf(K.ten))} جنيه زيادة ياخد إضافة للمطبخ:` : ''}</p>`)
-      + kitRow(kit);
+      + (many ? '<p class="ofn">إضافة المطبخ لكل عرض بتتغير من خانة «عروض».</p>' : kitRow(kit));
   }
   ['of2', 'of3'].forEach(i => { const v = i === 'of2' && S.tab === 'off' ? '' : h; if ($(i).innerHTML !== v) $(i).innerHTML = v; });
 }
 function bar() {
-  const t = totals(); offerCard(t.of);
+  pkFix(); const t = totals(); offerCard(t.of);
   $('barL').textContent = S.step === 3 ? netLabel(t) : t.offer ? OFFER + '، بدل ' + fmt(t.sub) : 'الإجمالي';
   $('barT').textContent = fmt(S.step === 3 ? Math.max(0, t.net) : r2(t.sub - t.offer));
   $('go').textContent = S.step === 3 ? 'إرسال العرض' : 'التالي';
@@ -346,25 +379,21 @@ function tabs() {  /* بيتحدّث في مكانه، عشان الدوسة م�
   const box = $('tabs'), all = (NYon() ? [{ id:'off', name:'عروض' }] : []).concat(CATALOG, { id:'own', name:'بند تاني' });
   if (box.children.length !== all.length) box.innerHTML = all.map(g => `<button type="button" role="tab" data-tab="${g.id}">${g.name}<b hidden></b></button>`).join('');
   for (const t of box.children) {
-    const g = CATALOG.find(x => x.id === t.dataset.tab), c = t.dataset.tab === 'off' ? (offerNow() ? 1 : 0) : g ? g.items.filter((_, i) => S.qty[g.id + i] > 0).length : S.custom.length;
+    const g = CATALOG.find(x => x.id === t.dataset.tab), c = t.dataset.tab === 'off' ? (pkAll().length || (offerNow() ? 1 : 0)) : g ? g.items.filter((_, i) => S.qty[g.id + i] > 0).length : S.custom.length;
     t.setAttribute('aria-selected', t.dataset.tab === S.tab); t.lastChild.hidden = !c; t.lastChild.textContent = c || '';
   }
 }
-const READY = [[1, 1, 0, 'مطبخ وحمام'], [1, 1, 1, 'مطبخ وحمامين'], [1, 2, 0, 'مطبخ وحمامين'], [1, 2, 1, 'مطبخ و3 حمامات'], [1, 0, 0, 'مطبخ بس'], [2, 0, 0, 'مطبخين، أو مطبخ كبير'], [1, 3, 0, 'مطبخ و3 حمامات']];
-const readyOf = (z, kit) => NYO({ ten:Array(z[0]).fill(ALL[K.ten].base), six:Array(z[1]).fill(ALL[K.six].base), val:Array(z[2]).fill(ALL[K.val].base), hood:kit === 'hood' ? [ALL[K.hood].base] : [], grille:kit === 'grille' ? [ALL[K.grille].base] : [], metre:kit === 'grille' ? [ALL[K.d6].base] : [] });
-const readyOn = z => (S.qty[K.ten] || 0) === z[0] && (S.qty[K.six] || 0) === z[1] && (S.qty[K.val] || 0) === z[2] && !!offerNow();
-function setReady(z) {
-  const on = readyOn(z), put = (k, n) => { if (n > 0) S.qty[k] = n; else delete S.qty[k]; delete S.price[k]; };
-  put(K.ten, on ? 0 : z[0]); put(K.six, on ? 0 : z[1]); put(K.val, on ? 0 : z[2]);
-  if (on) setKit(''); else if (!kitNow()) setKit('grille');
-}
-const kitRow = kit => `<div class="ofk" role="group" aria-label="إضافة المطبخ">${[['grille', 'مخرج تاني', 'جريلة ومتر صاج'], ['hood', 'تأسيسة هود', 'فتحة وشاتر ومتر صاج'], ['', 'من غير إضافة', offerNow() ? 'ينزل ' + fmt(NYP.none) : 'السعر العادي']].map(z => `<button type="button" data-kit="${z[0]}" aria-pressed="${z[0] === kit}">${z[1]}<small>${z[2]}</small></button>`).join('')}</div>`;
+const baseOf = () => ({ ten:ALL[K.ten].base, six:ALL[K.six].base, val:ALL[K.val].base, hood:ALL[K.hood].base, grille:ALL[K.grille].base, metre:ALL[K.d6].base });
+const kitRow = (kit, at = '', solo) => `<div class="ofk" role="group" aria-label="إضافة المطبخ">${[['grille', 'مخرج تاني', 'جريلة ومتر صاج'], ['hood', 'تأسيسة هود', 'فتحة وشاتر ومتر صاج'], ['', 'من غير إضافة', offerNow() ? 'ينزل ' + fmt(NYP.none) : 'السعر العادي']].slice(0, solo ? 2 : 3).map(z => `<button type="button" data-kit="${z[0]}" data-at="${at}" aria-pressed="${z[0] === kit}">${z[1]}<small>${z[2]}</small></button>`).join('')}</div>`;
 function catalog() {
   if (S.tab === 'off' && !NYon()) S.tab = 'bvn';
-  tabs();
+  pkFix(); tabs();
   if (S.tab === 'off') {
-    $('cat').innerHTML = `<ul class="ofl">${READY.map((z, i) => { const on = readyOn(z), o = on ? offerNow() : readyOf(z, kitNow() || 'grille'); if (!o) return '';
-      return `<li class="${on ? 'on' : ''}"><button type="button" class="ofb" data-ready="${i}" aria-pressed="${on}"><span><strong>${NYT({ ...o, kit:'' })}</strong><small>${z[3]}</small></span><span class="ofq"><b>${fmt(o.now)}</b><small>بدل <s>${fmt(o.was)}</s></small></span></button>${on ? kitRow(kitNow()) : ''}</li>`; }).join('')}</ul>
+    const B = baseOf();
+    $('cat').innerHTML = `<p class="ofn oft1">زوّد العرض قد ما العميل محتاج، وتقدر تجمع أكتر من عرض.</p><ul class="ofl">${READY.map((z, i) => { const a = S.pk[i] || [], p = (a.length ? a : ['grille']).map(k => NY1(z, k, B)), now = p.reduce((m, o) => m + o.now, 0), was = p.reduce((m, o) => m + o.was, 0), name = NYT(NYS(z));
+      return `<li class="${a.length ? 'on' : ''}"><div class="ofb"><span><strong>${name}</strong><small>${z[3]}</small></span><span class="ofq"><b>${fmt(now)}</b><small>${was > now ? `بدل <s>${fmt(was)}</s>` : 'السعر العادي'}</small></span></div>
+        <div class="ofs"><span>${a.length > 1 ? 'العرض ' + (a.length === 2 ? 'مرتين' : a.length < 11 ? a.length + ' مرات' : a.length + ' مرة') : a.length ? 'العرض مرة واحدة' : ''}</span><div class="qty"><button type="button" class="plus" data-pp="${i}" aria-label="زوّد عرض ${name}">${PLUS}</button><output>${a.length || ''}</output><button type="button" class="minus" data-pm="${i}" aria-label="قلّل عرض ${name}"${a.length ? '' : ' disabled'}>${MINUS}</button></div></div>
+        ${a.map((k, c) => (a.length > 1 ? `<p class="ofc1">إضافة المطبخ، العرض رقم ${c + 1}</p>` : '') + kitRow(k, i + ':' + c, z[0] + z[1] + z[2] < 2)).join('')}</li>`; }).join('')}</ul>
       <p class="ofn">السعر شامل إضافة المطبخ: مخرج تاني أو تأسيسة هود. بلاور الـ 6 معاه متر صاج واحد.</p>`;
     return;
   }
@@ -437,7 +466,7 @@ function setQty(li, q, typing) {
 ['of2', 'of3'].forEach(i => $(i).onclick = e => { const b = e.target.closest('[data-kit]'); if (!b) return; setKit(b.dataset.kit); keep(); if (S.step === 2) { catalog(); bar(); } else { editing = null; review(); } });
 $('cat').onclick = e => {
   const li = e.target.closest('li[data-k]'), b = e.target.closest('button');
-  if (b && (b.dataset.ready || b.dataset.kit != null)) { if (b.dataset.ready) setReady(READY[+b.dataset.ready]); else setKit(b.dataset.kit); $('m2').textContent = ''; keep(); catalog(); bar(); return; }
+  if (b && (b.dataset.pp || b.dataset.pm || b.dataset.kit != null)) { const d = b.dataset, at = (d.at || '').split(':'); if (d.pp) pkAdd(+d.pp); else if (d.pm) pkDel(+d.pm); else pkKit(+at[0], +at[1], d.kit); $('m2').textContent = ''; keep(); catalog(); bar(); return; }
   if (li && b) { const q = S.qty[li.dataset.k] || 0; return setQty(li, b.classList.contains('plus') ? r2(q + 1) : Math.max(0, r2(q - 1))); }
   if (b && b.dataset.del != null) { S.custom.splice(+b.dataset.del, 1); keep(); catalog(); bar(); }
   if (b && b.id === 'addOwn') {
@@ -532,7 +561,7 @@ function plan(q) {
   const rows = q.items.map((l, i) => { const a = p.wrap(l.name, 11.5, 500, nameW), b = l.detail ? p.wrap(l.detail, 10, 400, nameW) : []; return { a, b, c:cells[i], h:a.length * L1 + b.length * L2 }; });
   const ex = []; if (q.offer || q.discount || q.transport) { ex.push(['الإجمالي', fmt(q.sub)]); if (q.offer) ex.push(['خصم ' + OFFER, '−' + fmt(q.offer)]); if (q.discount) ex.push(['الخصم', '−' + fmt(q.discount)]); if (q.transport) ex.push(['الانتقالات', fmt(q.transport)]); }
   const names = p.wrap(q.client, 19, 500, 118), phoneH = q.phone ? 6.8 : 0;
-  const ot = q.of ? p.wrap(NYT(q.of), 11.5, 500, 92) : [], OB = q.of ? Math.max(17, 7.4 + 5.6 + ot.length * L1) : 0, ofH = v => q.of ? OB + v.who : 0;
+  const ot = q.of ? NYL1(q.of).flatMap(t => p.wrap(t, 11.5, 500, 92)) : [], OB = q.of ? Math.max(17, 7.4 + 5.6 + ot.length * L1) : 0, ofH = v => q.of ? OB + v.who : 0;
   const footY = v => v.tight ? 280.6 : 276.1, headH = v => v.tight ? 30 : 42;
   const tableTop = (v, first) => headH(v) + v.main + (first ? names.length * 9.05 + phoneH + v.who + ofH(v) : 0);
   const sumH = v => v.sum + (ex.length ? ex.length * L1 + (ex.length - 1) * v.gap + v.x * 2 + .35 : 0) + 12.3;
