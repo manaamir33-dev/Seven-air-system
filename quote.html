@@ -181,6 +181,11 @@ const CATALOG = [
     ['بلاور Blauberg Turbo مقاس 5 بوصة', 12450],
     ['بلاور Blauberg Turbo مقاس 6 بوصة', 12700],
     ['بلاور Blauberg Turbo مقاس 8 بوصة', 14200] ], blower:true },
+  { id:'por', name:'Pora Berg', items:[
+    ['بلاور Pora Berg مقاس 5 بوصة', 10150],
+    ['بلاور Pora Berg مقاس 6 بوصة', 10350],
+    ['بلاور Pora Berg مقاس 8 بوصة', 12950],
+    ['بلاور Pora Berg مقاس 10 بوصة', 13200] ], blower:true },
   { id:'tur', name:'Turbo صيني', items:[
     ['بلاور Turbo مقاس 6 بوصة', 7000, 'صناعة صينية'],
     ['بلاور Turbo مقاس 8 بوصة', 10000, 'صناعة صينية'] ], blower:true },
@@ -196,7 +201,7 @@ const CATALOG = [
     ['كوع', 450] ] }
 ];
 /* أسماء الأسعار في ملف prices.txt، بنفس ترتيب القايمة */
-const CODES = {"bvn": ["BVN 4", "BVN 5", "BVN 6", "BVN 8", "BVN 10", "BVN 12", "BVN 14", "BVN Plastic 5", "BVN Plastic 6", "BVN Plastic 8"], "bla": ["Blauberg 5", "Blauberg 6", "Blauberg 8", "Blauberg 10", "Blauberg 12", "Blauberg Turbo 5", "Blauberg Turbo 6", "Blauberg Turbo 8"], "tur": ["China Turbo 6", "China Turbo 8"], "val": ["Valco"], "add": ["Hood", "Duct 5", "Duct 6", "Shutter", "Grille", "Core", "Reducer", "Elbow"]};
+const CODES = {"bvn": ["BVN 4", "BVN 5", "BVN 6", "BVN 8", "BVN 10", "BVN 12", "BVN 14", "BVN Plastic 5", "BVN Plastic 6", "BVN Plastic 8"], "bla": ["Blauberg 5", "Blauberg 6", "Blauberg 8", "Blauberg 10", "Blauberg 12", "Blauberg Turbo 5", "Blauberg Turbo 6", "Blauberg Turbo 8"], "por": ["Pora Berg 5", "Pora Berg 6", "Pora Berg 8", "Pora Berg 10"], "tur": ["China Turbo 6", "China Turbo 8"], "val": ["Valco"], "add": ["Hood", "Duct 5", "Duct 6", "Shutter", "Grille", "Core", "Reducer", "Elbow"]};
 let BACK = 500;
 /* عروض رأس السنة: القاعدة في مكان واحد، والأرقام من prices.txt.
    أول بلاور 10 + إضافة المطبخ (مخرج تاني أو تأسيسة هود)، وبعدها كل جهاز بسعره في العرض */

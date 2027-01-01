@@ -24,6 +24,11 @@ Blauberg Turbo 5 = 12450
 Blauberg Turbo 6 = 12700
 Blauberg Turbo 8 = 14200
 
+Pora Berg 5 = 10150
+Pora Berg 6 = 10350
+Pora Berg 8 = 12950
+Pora Berg 10 = 13200
+
 China Turbo 6 = 7000
 China Turbo 8 = 10000
 
