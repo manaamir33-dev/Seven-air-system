@@ -436,6 +436,17 @@ b, strong { font-weight: 600; }
 .list.feed .row { background: none; border: 0; border-radius: 0; box-shadow: none; padding: 14px 16px; }
 .list.feed .frow + .frow { border-top: 1px solid var(--hair); }
 .list.feed .round { background: #EEF2FA; box-shadow: none; color: #1F4FC0; }
+/* sales desk */
+.dk .card + .card { margin-top: 12px; }
+.dk-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; } .dk-h b { font-size: 16px; font-weight: 600; } .dk-h .grow { flex: 1; min-width: 0; } .dk-h > .ic { color: #1F4FC0; flex: none; }
+.dk-e { color: #1F4FC0; font-size: 14px; font-weight: 500; padding: 11px 8px; margin: -11px -8px; min-width: 44px; text-align: center; flex: none; }
+.dk-l { list-style: none; margin: 0; padding: 0; } .dk-l li { font-size: 15px; line-height: 1.7; padding: 9px 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; } .dk-l li:first-child { border-top: 0; padding-top: 0; } .dk-l li:last-child { padding-bottom: 0; }
+.dk-n { color: var(--text2); font-size: 14px; line-height: 1.7; margin: 10px 4px; } .card .dk-n { margin: 0; }
+.dk-f { align-items: start; } .dk-f .field { margin-bottom: 10px; } .dk-f .dk-w { grid-column: 1 / -1; } .dk-f .in { font-weight: 500; }
+.dk-s { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 13.5px; color: var(--text2); margin-top: 8px; } .dk-s b { color: var(--text); font-weight: 600; }
+.dk-t { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; } .dk-t > span:first-child { flex: 1; } .dk-t .money { font-weight: 600; font-size: 18px; } .dk-t small { flex-basis: 100%; color: var(--text2); }
+.dk-save { position: sticky; bottom: calc(96px + env(safe-area-inset-bottom)); z-index: 5; margin-top: 14px; }
+.dk .row .dk-m, .dk .row .ttl { white-space: normal; overflow-wrap: anywhere; } .dk .row .dk-m { line-height: 1.6; } .dk .row:disabled { opacity: 1; cursor: default; } .dk .row .amt { font-weight: 600; font-size: 16px; } .dk .row .dk-x { color: var(--text3); text-decoration: line-through; }
 
 /* ───────────── icons and motion ─────────────
    Two-tone icons: a quiet fill under the line. Motion only answers what the hand did: where a page came from,

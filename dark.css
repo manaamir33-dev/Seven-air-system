@@ -294,6 +294,15 @@ html[data-theme=dark], [data-theme=dark] body { background: #11141A; }
 :where([data-theme=dark]) .list.feed .row { background: none; border: 0; box-shadow: none }
 :where([data-theme=dark]) .list.feed .frow + .frow { border-top: 1px solid var(--hair) }
 :where([data-theme=dark]) .list.feed .round { background: var(--s2); box-shadow: none; color: var(--ice) }
+:where([data-theme=dark]) .dk-h > .ic { color: var(--ice) }
+:where([data-theme=dark]) .dk-e { color: var(--ice) }
+:where([data-theme=dark]) .dk-l li { border-top: 1px solid var(--hair) }
+:where([data-theme=dark]) .dk-l li:first-child { border-top: 0 }
+:where([data-theme=dark]) .dk-n { color: var(--text2) }
+:where([data-theme=dark]) .dk-s { color: var(--text2) }
+:where([data-theme=dark]) .dk-s b { color: var(--text) }
+:where([data-theme=dark]) .dk-t small { color: var(--text2) }
+:where([data-theme=dark]) .dk .row .dk-x { color: var(--text3) }
 :where([data-theme=dark]) .tile .t-ic, :where([data-theme=dark]) .menu .m-ic, :where([data-theme=dark]) .td-ic, :where([data-theme=dark]) .quick .m-ic { color: var(--ice) }
 :where([data-theme=dark]) .tile.warn .t-ic, :where([data-theme=dark]) .td-ic.red { color: #FF9DA5 }
 :where([data-theme=dark]) .td-ic.amber { color: #ECC070 }
